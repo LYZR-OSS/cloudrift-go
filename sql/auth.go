@@ -6,6 +6,8 @@ import (
 	"net"
 	"strconv"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/rds/auth"
 
@@ -33,4 +35,26 @@ func rdsIAMToken(ctx context.Context, host string, port int, user, region string
 		}
 		return tok, nil
 	}, nil
+}
+
+// Entra (Azure AD) token scopes: the access token replaces the password.
+const (
+	// Azure Database for PostgreSQL (and MySQL) flexible server.
+	entraOSSRDBMSScope = "https://ossrdbms-aad.database.windows.net/.default"
+	// Azure SQL Database / SQL Server.
+	entraSQLScope = "https://database.windows.net/.default"
+)
+
+// entraToken returns a tokenFunc that asks cred for an access token for scope
+// on each new connection. azidentity caches the token and refreshes it before
+// expiry, so a connection always gets a valid one without a round trip per
+// connect.
+func entraToken(cred azcore.TokenCredential, scope, engine string) tokenFunc {
+	return func(ctx context.Context) (string, error) {
+		tk, err := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope}})
+		if err != nil {
+			return "", fmt.Errorf("%w: failed to acquire Entra token for %s: %w", core.ErrSQLAuth, engine, err)
+		}
+		return tk.Token, nil
+	}
 }

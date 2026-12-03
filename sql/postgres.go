@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -28,6 +29,7 @@ import (
 //   - NewPostgresFromCredentials — static username/password
 //   - NewPostgresFromURL         — postgresql://user:pass@host:5432/db
 //   - NewPostgresFromIAMAuth     — AWS RDS/Aurora IAM token per connection
+//   - NewPostgresFromEntraManagedIdentity — Azure Entra token per connection
 //
 // Redshift is reached through New(ctx, "redshift", ...), which defaults
 // client_encoding to utf8 for from_credentials and from_url.
@@ -83,6 +85,35 @@ func newPostgresIAM(ctx context.Context, dialect string, cfg Config) (*PostgresB
 	}
 	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
 	return newPostgres(dialect, cfg, token)
+}
+
+// NewPostgresFromEntraManagedIdentity authenticates to Azure Database for
+// PostgreSQL with a Microsoft Entra access token, used in place of a password
+// on every new physical connection. cfg.Username is the Entra principal's
+// role name on the server. cfg.ClientID selects a user-assigned managed
+// identity; empty means the system-assigned one. Entra auth requires TLS, so
+// sslmode defaults to "require" unless cfg.ConnectKwargs sets it.
+//
+// The identity resolves through core.NewAzureCredential — workload identity,
+// then managed identity, then the Azure CLI — so the same code runs on AKS
+// with workload identity, on a VM or Container App, and on a laptop. Python
+// uses ManagedIdentityCredential(client_id), or DefaultAzureCredential without
+// one; ManagedIdentityCredential cannot read a workload-identity token file.
+func NewPostgresFromEntraManagedIdentity(cfg Config) (*PostgresBackend, error) {
+	return newPostgresEntraMI("postgresql", cfg)
+}
+
+func newPostgresEntraMI(dialect string, cfg Config) (*PostgresBackend, error) {
+	cred, err := core.NewAzureCredential(cfg.ClientID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to build the Azure credential for PostgreSQL: %w", core.ErrSQLAuth, err)
+	}
+	return newPostgresEntra(dialect, cfg, cred)
+}
+
+func newPostgresEntra(dialect string, cfg Config, cred azcore.TokenCredential) (*PostgresBackend, error) {
+	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
+	return newPostgres(dialect, cfg, entraToken(cred, entraOSSRDBMSScope, "PostgreSQL"))
 }
 
 func newPostgresFromURL(dialect string, cfg Config) (*PostgresBackend, error) {

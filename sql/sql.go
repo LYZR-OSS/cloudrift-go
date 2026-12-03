@@ -109,6 +109,13 @@ type Config struct {
 	// AWS RDS/Aurora IAM auth (from_iam_auth).
 	Region string
 
+	// Azure Entra auth. ClientID alone selects a user-assigned managed
+	// identity (from_entra_managed_identity); with TenantID and ClientSecret
+	// it is a service principal (from_entra_service_principal).
+	TenantID     string
+	ClientID     string
+	ClientSecret string
+
 	// MSSQL.
 	ServerCertificate string // PEM of a self-signed server certificate to pin (from_credentials)
 
@@ -141,6 +148,9 @@ func (c Config) poolMaxSize() int {
 //	New(ctx, "postgres", "from_url", Config{URL: "postgresql://u:p@db:5432/app"})
 //	New(ctx, "mysql", "from_url", Config{URL: "mysql://u:p@db:3306/app"})
 //	New(ctx, "postgres", "from_iam_auth", Config{Host: "x.rds.amazonaws.com", Username: "svc", Database: "app", Region: "us-east-1"})
+//	New(ctx, "postgres", "from_entra_managed_identity", Config{Host: "x.postgres.database.azure.com", Username: "svc-identity", Database: "app"})
+//	New(ctx, "azuresql", "from_entra_service_principal", Config{Host: "x.database.windows.net", Database: "app",
+//	    TenantID: "...", ClientID: "...", ClientSecret: "..."})
 //	New(ctx, "mssql", "from_credentials", Config{Host: "x.database.windows.net", Database: "app", Username: "u", Password: "p"})
 func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend, error) {
 	switch p := strings.ToLower(provider); p {
@@ -156,6 +166,8 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 			return newPostgresFromURL(dialect, cfg)
 		case "from_iam_auth":
 			return newPostgresIAM(ctx, dialect, cfg)
+		case "from_entra_managed_identity":
+			return newPostgresEntraMI(dialect, cfg)
 		}
 	case "mysql":
 		switch authMethod {
@@ -170,6 +182,10 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 		switch authMethod {
 		case "from_credentials":
 			return NewMSSQLFromCredentials(cfg)
+		case "from_entra_service_principal":
+			return NewMSSQLFromEntraServicePrincipal(cfg)
+		case "from_entra_managed_identity":
+			return NewMSSQLFromEntraManagedIdentity(cfg)
 		}
 	case "oracle":
 		if authMethod == "from_credentials" {

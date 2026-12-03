@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
 
@@ -23,8 +25,13 @@ import (
 // driver is needed here, so Python's odbc_driver option has no counterpart.
 //
 // Construct with:
-//   - NewMSSQLFromCredentials — SQL login (username/password), with optional
-//     certificate pinning for self-signed servers (Config.ServerCertificate)
+//   - NewMSSQLFromCredentials           — SQL login (username/password), with
+//     optional certificate pinning for self-signed servers (Config.ServerCertificate)
+//   - NewMSSQLFromEntraServicePrincipal — Entra service principal (tenant, client ID, secret)
+//   - NewMSSQLFromEntraManagedIdentity  — Entra managed / workload identity
+//
+// For the Entra methods a token is acquired for every new physical
+// connection, so opening a connection per query is safe.
 type MSSQLBackend struct {
 	*dbBackend
 	cfg          Config
@@ -65,6 +72,46 @@ const mssqlDefaultLoginTimeout = 30 * time.Second
 // database/sql has no minimum pool size, so cfg.PoolMinSize is not used.
 func NewMSSQLFromCredentials(cfg Config) (*MSSQLBackend, error) {
 	return newMSSQL(cfg, nil)
+}
+
+// NewMSSQLFromEntraServicePrincipal authenticates through a Microsoft Entra
+// service principal: cfg.TenantID, cfg.ClientID, and cfg.ClientSecret. The
+// connection string carries no UID/PWD; the driver sends the access token.
+//
+// Connection pooling is not supported with Entra auth, as in Python:
+// cfg.Pool returns core.ErrSQLConnection.
+func NewMSSQLFromEntraServicePrincipal(cfg Config) (*MSSQLBackend, error) {
+	cred, err := azidentity.NewClientSecretCredential(cfg.TenantID, cfg.ClientID, cfg.ClientSecret, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to build the Entra service principal credential: %w", core.ErrSQLAuth, err)
+	}
+	return newMSSQLEntra(cfg, cred)
+}
+
+// NewMSSQLFromEntraManagedIdentity authenticates through workload identity,
+// then managed identity, then the Azure CLI (core.NewAzureCredential).
+// cfg.ClientID selects a user-assigned identity; empty means the
+// system-assigned one. Python's credential_options has no counterpart: the
+// shared Go credential chain takes only the client ID.
+//
+// Connection pooling is not supported with Entra auth, as in Python:
+// cfg.Pool returns core.ErrSQLConnection.
+func NewMSSQLFromEntraManagedIdentity(cfg Config) (*MSSQLBackend, error) {
+	cred, err := core.NewAzureCredential(cfg.ClientID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to build the Azure credential for MS SQL: %w", core.ErrSQLAuth, err)
+	}
+	return newMSSQLEntra(cfg, cred)
+}
+
+func newMSSQLEntra(cfg Config, cred azcore.TokenCredential) (*MSSQLBackend, error) {
+	if cfg.Pool {
+		return nil, fmt.Errorf("%w: connection pooling is not supported with Azure AD/Entra token auth "+
+			"(as in the Python library); use Connect per query instead", core.ErrSQLConnection)
+	}
+	// Pinning is a from_credentials option in Python.
+	cfg.ServerCertificate = ""
+	return newMSSQL(cfg, entraToken(cred, entraSQLScope, "MS SQL"))
 }
 
 func newMSSQL(cfg Config, token tokenFunc) (*MSSQLBackend, error) {
@@ -113,7 +160,16 @@ func newMSSQL(cfg Config, token tokenFunc) (*MSSQLBackend, error) {
 			return nil, err
 		}
 	}
-	connector := mssql.NewConnectorConfig(dsn)
+	var connector *mssql.Connector
+	if token != nil {
+		// go-mssqldb calls the provider for every new physical connection.
+		connector, err = mssql.NewSecurityTokenConnector(dsn, token)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid MS SQL configuration: %w", core.ErrSQL, err)
+		}
+	} else {
+		connector = mssql.NewConnectorConfig(dsn)
+	}
 	b.dbBackend = newDBBackend("mssql", "MS SQL / Azure SQL at "+b.server,
 		loginTimeoutConnector{Connector: connector, timeout: b.loginTimeout}, cfg)
 	return b, nil
