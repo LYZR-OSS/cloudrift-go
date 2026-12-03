@@ -120,11 +120,13 @@ func (c Config) poolMaxSize() int {
 // New instantiates a SQL backend. Ports Python's get_sql(provider,
 // auth_method, **kwargs).
 //
-// provider (case-insensitive) is "postgres"/"postgresql" or "redshift".
+// provider (case-insensitive) is "postgres"/"postgresql", "redshift", or
+// "mysql".
 // authMethod names the constructor, exactly as in the Python library:
 //
 //	New(ctx, "postgres", "from_credentials", Config{Host: "db", Username: "u", Password: "p", Database: "app"})
 //	New(ctx, "postgres", "from_url", Config{URL: "postgresql://u:p@db:5432/app"})
+//	New(ctx, "mysql", "from_url", Config{URL: "mysql://u:p@db:3306/app"})
 func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend, error) {
 	switch p := strings.ToLower(provider); p {
 	case "postgres", "postgresql", "redshift":
@@ -138,8 +140,15 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 		case "from_url":
 			return newPostgresFromURL(dialect, cfg)
 		}
+	case "mysql":
+		switch authMethod {
+		case "from_credentials":
+			return NewMySQLFromCredentials(cfg)
+		case "from_url":
+			return NewMySQLFromURL(cfg)
+		}
 	default:
-		return nil, fmt.Errorf("%w: unknown SQL provider %q (choose 'postgres' or 'redshift')", core.ErrSQL, provider)
+		return nil, fmt.Errorf("%w: unknown SQL provider %q (choose 'postgres', 'redshift', or 'mysql')", core.ErrSQL, provider)
 	}
 	return nil, fmt.Errorf("%w: provider %q has no auth method %q", core.ErrSQL, provider, authMethod)
 }
