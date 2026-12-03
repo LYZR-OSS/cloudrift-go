@@ -433,7 +433,7 @@ db, err := cloudsql.New(ctx, "postgres", "from_gcp_iam_auth", cloudsql.Config{
 // SQL Server with a self-signed certificate: pin it instead of trusting every certificate
 db, err := cloudsql.New(ctx, "mssql", "from_credentials", cloudsql.Config{
     Host: "mssql.internal", Username: "sa", Password: "...", Database: "app",
-    ServerCertificate: "/etc/ssl/mssql.pem"})
+    ServerCertificate: string(pemBytes)}) // the certificate's PEM contents, e.g. from os.ReadFile
 ```
 
 | Provider | Auth methods |
@@ -515,7 +515,7 @@ Every backend holds **one long-lived client** reused across all operations:
 - **Don't** call `storage.New(...)` inside a request handler.
 - **Do** construct it once at startup and share it (struct field, DI container, or package-level singleton).
 - Release sockets at shutdown with `backend.Close(ctx)`. (AWS/Azure HTTP-based backends are no-op closes; Redis, Mongo, Service Bus, Pub/Sub, and SQL actually tear down connections.)
-- **SQL pooling is opt-in**, as in the Python library. Without `Config.Pool`, `Connect` opens a new physical connection per lease and closes it on `conn.Close()`; with `Pool: true`, up to `PoolMaxSize` (default 10) connections stay open and are reused. `PoolMinSize` applies to the pgx pool only.
+- **SQL pooling is opt-in**, as in the Python library. Without `Config.Pool`, `Connect` opens a new physical connection per lease and closes it on `conn.Close()`; with `Pool: true`, up to `PoolMaxSize` (default 10) connections stay open and are reused. `PoolMinSize` applies to the pgx pool only. Without `Pool`, the number of open connections is not capped either, so a burst of concurrent queries opens a burst of connections (each a TCP, TLS, and auth round trip, plus a token for token auth): set `Pool` for services that query concurrently.
 
 ---
 
