@@ -101,8 +101,9 @@ func BuildURL(scheme string, p URLParts) string {
 		}
 		b.WriteString("@")
 	}
-	if strings.Contains(p.Host, ":") {
-		// An IPv6 literal: ParseURL strips the brackets, so put them back.
+	if strings.Contains(p.Host, ":") && !strings.HasPrefix(p.Host, "[") {
+		// An IPv6 literal: ParseURL strips the brackets, so put them back
+		// (a host already given in brackets is left as is).
 		b.WriteString("[" + p.Host + "]")
 	} else {
 		b.WriteString(p.Host)

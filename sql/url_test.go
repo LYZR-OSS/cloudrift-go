@@ -81,6 +81,7 @@ func TestBuildURL(t *testing.T) {
 		// IPv6 literals are bracketed, with or without a port.
 		{"postgresql", URLParts{"::1", 5432, "u", "p", "db"}, "postgresql://u:p@[::1]:5432/db"},
 		{"mysql", URLParts{Host: "fe80::1"}, "mysql://[fe80::1]"},
+		{"mysql", URLParts{Host: "[::1]", Port: 3306}, "mysql://[::1]:3306"},
 	}
 	for _, tc := range cases {
 		if got := BuildURL(tc.scheme, tc.parts); got != tc.want {
