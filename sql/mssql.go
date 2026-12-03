@@ -1,6 +1,10 @@
 package sql
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"sort"
 	"strconv"
@@ -8,6 +12,7 @@ import (
 	"time"
 
 	mssql "github.com/microsoft/go-mssqldb"
+	"github.com/microsoft/go-mssqldb/msdsn"
 
 	"github.com/LYZR-OSS/cloudrift-go/core"
 )
@@ -18,7 +23,8 @@ import (
 // driver is needed here, so Python's odbc_driver option has no counterpart.
 //
 // Construct with:
-//   - NewMSSQLFromCredentials — SQL login (username/password)
+//   - NewMSSQLFromCredentials — SQL login (username/password), with optional
+//     certificate pinning for self-signed servers (Config.ServerCertificate)
 type MSSQLBackend struct {
 	*dbBackend
 	cfg          Config
@@ -50,6 +56,11 @@ const mssqlDefaultLoginTimeout = 30 * time.Second
 // "connection timeout", which there is a read/write deadline on every
 // packet for the life of the connection.
 //
+// cfg.ServerCertificate (a PEM string) pins a self-signed server
+// certificate: every TLS handshake checks that the server presents exactly
+// that certificate (same SHA-256 fingerprint) and skips chain and hostname
+// validation, so Encrypt=yes and TrustServerCertificate=yes are forced.
+//
 // Set cfg.Pool to keep idle connections (Python's aioodbc pool).
 // database/sql has no minimum pool size, so cfg.PoolMinSize is not used.
 func NewMSSQLFromCredentials(cfg Config) (*MSSQLBackend, error) {
@@ -66,8 +77,17 @@ func newMSSQL(cfg Config, token tokenFunc) (*MSSQLBackend, error) {
 	for k, v := range cfg.ConnectKwargs {
 		kwargs[k] = v
 	}
-	b.encrypt = popKwarg(kwargs, "Encrypt", "yes")
-	b.trustCert = popKwarg(kwargs, "TrustServerCertificate", "no")
+	if cfg.ServerCertificate != "" {
+		// Pinning: the fingerprint check below replaces the driver's chain
+		// validation, so the server must encrypt and the driver must not
+		// reject a self-signed chain.
+		popKwarg(kwargs, "Encrypt", "")
+		popKwarg(kwargs, "TrustServerCertificate", "")
+		b.encrypt, b.trustCert = "yes", "yes"
+	} else {
+		b.encrypt = popKwarg(kwargs, "Encrypt", "yes")
+		b.trustCert = popKwarg(kwargs, "TrustServerCertificate", "no")
+	}
 	timeout := popKwarg(kwargs, "Connection Timeout", "")
 	b.extra = kwargs
 
@@ -84,10 +104,16 @@ func newMSSQL(cfg Config, token tokenFunc) (*MSSQLBackend, error) {
 		b.loginTimeout = mssqlDefaultLoginTimeout
 	}
 
-	connector, err := mssql.NewConnector(b.ConnectionString())
+	dsn, err := msdsn.Parse(b.ConnectionString())
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid MS SQL configuration: %w", core.ErrSQL, err)
 	}
+	if cfg.ServerCertificate != "" {
+		if err := pinServerCertificate(&dsn, cfg.ServerCertificate); err != nil {
+			return nil, err
+		}
+	}
+	connector := mssql.NewConnectorConfig(dsn)
 	b.dbBackend = newDBBackend("mssql", "MS SQL / Azure SQL at "+b.server,
 		loginTimeoutConnector{Connector: connector, timeout: b.loginTimeout}, cfg)
 	return b, nil
@@ -114,6 +140,41 @@ func (b *MSSQLBackend) ConnectionString() string {
 		parts = append(parts, k+"="+adoQuote(b.extra[k]))
 	}
 	return strings.Join(parts, ";") + ";"
+}
+
+// pinServerCertificate makes every TLS handshake accept only the server
+// certificate in pemData, compared by SHA-256 fingerprint — Python's
+// validate_pinned_certificate. Python fetches the certificate in a separate
+// TDS PRELOGIN probe before connecting, because ODBC exposes no TLS hook; here
+// the check runs inside the connection's own handshake, so the certificate
+// checked is the one the session actually uses.
+func pinServerCertificate(dsn *msdsn.Config, pemData string) error {
+	block, _ := pem.Decode([]byte(pemData))
+	if block == nil {
+		return fmt.Errorf("%w: failed to parse the pinned server certificate: no PEM block", core.ErrSQLConnection)
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		return fmt.Errorf("%w: failed to parse the pinned server certificate: %w", core.ErrSQLConnection, err)
+	}
+	pinned := sha256.Sum256(block.Bytes)
+
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if dsn.TLSConfig != nil {
+		tlsCfg = dsn.TLSConfig.Clone()
+	}
+	tlsCfg.InsecureSkipVerify = true // replaced by the fingerprint check
+	tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts) == 0 {
+			return fmt.Errorf("%w: server did not present a TLS certificate", core.ErrSQLConnection)
+		}
+		if sha256.Sum256(rawCerts[0]) != pinned {
+			return fmt.Errorf("%w: server certificate does not match the provided pinned certificate",
+				core.ErrSQLConnection)
+		}
+		return nil
+	}
+	dsn.TLSConfig = tlsCfg
+	return nil
 }
 
 // adoQuote double-quotes a connection-string value that would otherwise end

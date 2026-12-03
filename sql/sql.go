@@ -105,6 +105,9 @@ type Config struct {
 	// PoolMaxSize caps open connections when Pool is set; 0 means 10, the
 	// Python default.
 	PoolMaxSize int
+
+	// MSSQL.
+	ServerCertificate string // PEM of a self-signed server certificate to pin (from_credentials)
 }
 
 // defaultPoolMaxSize is Python's pool_max_size default on every engine.
