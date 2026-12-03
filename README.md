@@ -1,8 +1,8 @@
 # cloudrift-go
 
-Cloud-agnostic abstraction for **storage**, **messaging**, **document databases**, **cache**, **secrets**, **pub/sub**, and **email** — built for Lyzr microservices. The Go port of [cloudrift](../README.md) (Python).
+Cloud-agnostic abstraction for **storage**, **messaging**, **document databases**, **cache**, **secrets**, **pub/sub**, **email**, and **SQL databases** — built for Lyzr microservices. The Go port of [cloudrift](../README.md) (Python).
 
-- **Context-first.** Every operation takes a `context.Context` and is backed by native Go cloud SDKs (`aws-sdk-go-v2`, `azure-sdk-for-go`, `cloud.google.com/go/pubsub/v2`, `mongo-driver/v2`, `go-redis/v9`) — connection-pooled, no wrappers.
+- **Context-first.** Every operation takes a `context.Context` and is backed by native Go cloud SDKs (`aws-sdk-go-v2`, `azure-sdk-for-go`, `cloud.google.com/go/pubsub/v2`, `mongo-driver/v2`, `go-redis/v9`, and the standard Go SQL drivers) — connection-pooled, no wrappers.
 - **Drop-in providers.** Same interface across AWS, Azure, GCP, and self-hosted backends. Swap `s3` ↔ `azure_blob` (or `sqs` ↔ `azure_bus` ↔ `gcp_pubsub`, `documentdb` ↔ `cosmos` ↔ `firestore`, `redis` ↔ `elasticache` ↔ `azure_redis` ↔ `memorystore`, `ses` ↔ `azure_acs` ↔ `smtp`) by changing one string.
 - **Multiple auth methods per provider.** Static keys, IAM roles, profiles, managed identity, service principals, SAS tokens, mTLS, IAM auth, Workload Identity / ADC — pick what your microservice already has.
 
@@ -15,6 +15,7 @@ Cloud-agnostic abstraction for **storage**, **messaging**, **document databases*
 | Secrets | `secrets.New` | `aws_secrets_manager` | `azure_keyvault` | — | `env` / `file` / `memory` |
 | Pub/Sub | `pubsub.New` | `sns` | `azure_eventgrid` | — | — |
 | Email | `email.New` | `ses` | `azure_acs` | — | `smtp` |
+| SQL | `sql.New` | `postgres` / `mysql` (RDS IAM), `redshift` | `postgres` / `mssql` (Entra) | `postgres` / `mysql` (Cloud SQL IAM) | `postgres` / `mysql` / `mssql` / `oracle` |
 
 > **GCP coverage.** The GCP backends cover the categories the Go services use: messaging, document, and cache. GCS, Secret Manager, and fan-out Pub/Sub exist in the Python library but are not ported yet. GCP has no transactional email service — use `smtp`.
 
@@ -398,6 +399,85 @@ err = em.Close(ctx)
 
 ---
 
+## SQL
+
+`sql.New` returns a `Backend` over the standard `database/sql` package, so any query code written for `*sql.DB` works unchanged. Drivers: [pgx](https://github.com/jackc/pgx) (PostgreSQL, Redshift), [go-sql-driver/mysql](https://github.com/go-sql-driver/mysql), [go-mssqldb](https://github.com/microsoft/go-mssqldb) (SQL Server, Azure SQL), and [go-ora](https://github.com/sijms/go-ora) (Oracle, pure Go).
+
+```go
+import cloudsql "github.com/LYZR-OSS/cloudrift-go/sql"
+
+// Static credentials or a URL (every engine)
+db, err := cloudsql.New(ctx, "postgres", "from_credentials", cloudsql.Config{
+    Host: "db.internal", Username: "app", Password: "...", Database: "app"})
+db, err := cloudsql.New(ctx, "mysql", "from_url", cloudsql.Config{
+    URL: "mysql://app:...@db.internal:3306/app"})
+db, err := cloudsql.New(ctx, "oracle", "from_credentials", cloudsql.Config{
+    Host: "ora.internal", Username: "app", Password: "...", ServiceName: "ORCLPDB1"})
+
+// AWS RDS / Aurora IAM auth (PostgreSQL, MySQL) — a fresh SigV4 token per connection
+db, err := cloudsql.New(ctx, "postgres", "from_iam_auth", cloudsql.Config{
+    Host: "app.cluster-xyz.us-east-1.rds.amazonaws.com", Username: "app_iam",
+    Database: "app", Region: "us-east-1"})
+
+// Azure Entra (PostgreSQL Flexible Server, Azure SQL)
+db, err := cloudsql.New(ctx, "postgres", "from_entra_managed_identity", cloudsql.Config{
+    Host: "app.postgres.database.azure.com", Username: "app-identity", Database: "app"})
+db, err := cloudsql.New(ctx, "mssql", "from_entra_service_principal", cloudsql.Config{
+    Host: "app.database.windows.net", Database: "app",
+    TenantID: "...", ClientID: "...", ClientSecret: "..."})
+
+// GCP Cloud SQL IAM auth (PostgreSQL, MySQL) — ADC, a key file/JSON, or the metadata server
+db, err := cloudsql.New(ctx, "postgres", "from_gcp_iam_auth", cloudsql.Config{
+    Host: "10.0.0.5", Username: "app@my-project.iam", Database: "app"})
+
+// SQL Server with a self-signed certificate: pin it instead of trusting every certificate
+db, err := cloudsql.New(ctx, "mssql", "from_credentials", cloudsql.Config{
+    Host: "mssql.internal", Username: "sa", Password: "...", Database: "app",
+    ServerCertificate: "/etc/ssl/mssql.pem"})
+```
+
+| Provider | Auth methods |
+|---|---|
+| `postgres` / `postgresql` / `redshift` | `from_credentials`, `from_url`, `from_iam_auth`, `from_entra_managed_identity`, `from_gcp_iam_auth` |
+| `mysql` | `from_credentials`, `from_url`, `from_iam_auth`, `from_gcp_iam_auth` |
+| `mssql` / `azuresql` / `sqlserver` | `from_credentials`, `from_entra_service_principal`, `from_entra_managed_identity` |
+| `oracle` | `from_credentials` |
+
+**Operations** — the same on every engine:
+
+```go
+rows, err := db.DB().QueryContext(ctx, "SELECT id FROM users WHERE org = $1", org) // the shared *sql.DB
+
+conn, err := db.Connect(ctx) // one leased connection (*sql.Conn); return it with conn.Close()
+defer conn.Close()
+
+ok := db.HealthCheck(ctx)
+err = db.Close(ctx)
+```
+
+Token auth (IAM, Entra, Cloud SQL) mints the token when each physical connection opens, never per query, so long-lived pools keep working after a token expires. Token modes require TLS: PostgreSQL defaults to `sslmode=require`; MySQL turns on TLS (encrypted, certificate not verified, as with the Python connector; override with `ConnectKwargs{"tls": ...}`) and the cleartext plugin. `ConnectKwargs` passes driver options through (libpq keywords for PostgreSQL, DSN parameters for MySQL, connection-string keys for SQL Server, URL options for Oracle).
+
+**PostgreSQL extras.** `*sql.PostgresBackend` also exposes a native [pgxpool](https://pkg.go.dev/github.com/jackc/pgx/v5/pgxpool) that uses the same token hook through `BeforeConnect`:
+
+```go
+pg := db.(*cloudsql.PostgresBackend)
+pool, err := pg.Pool(ctx)       // built once, closed by db.Close; sized by PoolMinSize / PoolMaxSize
+cfg, err := pg.PoolConfig()     // or build your own pool from the config
+url, err := pg.URL("postgresql+psycopg") // static-credential URL for other tools
+```
+
+> **Databricks** ships as its own module, because its driver needs Go 1.27.3 and a large Arrow/Thrift dependency tree:
+>
+> ```go
+> import "github.com/LYZR-OSS/cloudrift-go/sql/databricks"
+>
+> db, err := databricks.New(ctx, "from_token", cloudsql.Config{
+>     Host: "adb-123.azuredatabricks.net", HTTPPath: "/sql/1.0/warehouses/abc",
+>     Token: "dapi...", Catalog: "main", Schema: "sales"})
+> ```
+
+---
+
 ## Errors
 
 All backends translate provider-native errors into one hierarchy under `core`, built on wrapped sentinel errors — match with `errors.Is` at any level:
@@ -413,7 +493,7 @@ case errors.Is(err, core.ErrCloudRift):       // any cloudrift error
 }
 ```
 
-Specific errors per category: `ErrObjectNotFound`/`ErrStoragePermission`, `ErrQueueNotFound`/`ErrMessageSend`, `ErrDocumentConnection`, `ErrCacheConnection`/`ErrCacheKeyNotFound`, `ErrSecretNotFound`/`ErrSecretPermission`, `ErrTopicNotFound`/`ErrPublish`, `ErrEmailSend`/`ErrRecipientRejected`/`ErrSenderUnverified`/`ErrEmailThrottled`. Operations a provider cannot honor return `core.ErrNotImplemented`. The document package returns a native `*mongo.Client`, so operation errors come from the MongoDB driver directly.
+Specific errors per category: `ErrObjectNotFound`/`ErrStoragePermission`, `ErrQueueNotFound`/`ErrMessageSend`, `ErrDocumentConnection`, `ErrCacheConnection`/`ErrCacheKeyNotFound`, `ErrSecretNotFound`/`ErrSecretPermission`, `ErrTopicNotFound`/`ErrPublish`, `ErrEmailSend`/`ErrRecipientRejected`/`ErrSenderUnverified`/`ErrEmailThrottled`, `ErrSQLConnection`/`ErrSQLAuth` (a token could not be minted). Operations a provider cannot honor return `core.ErrNotImplemented`. The document package returns a native `*mongo.Client`, so operation errors come from the MongoDB driver directly; likewise SQL query errors come from the `database/sql` driver.
 
 ---
 
@@ -423,7 +503,8 @@ Every backend holds **one long-lived client** reused across all operations:
 
 - **Don't** call `storage.New(...)` inside a request handler.
 - **Do** construct it once at startup and share it (struct field, DI container, or package-level singleton).
-- Release sockets at shutdown with `backend.Close(ctx)`. (AWS/Azure HTTP-based backends are no-op closes; Redis, Mongo, Service Bus, and Pub/Sub actually tear down connections.)
+- Release sockets at shutdown with `backend.Close(ctx)`. (AWS/Azure HTTP-based backends are no-op closes; Redis, Mongo, Service Bus, Pub/Sub, and SQL actually tear down connections.)
+- **SQL pooling is opt-in**, as in the Python library. Without `Config.Pool`, `Connect` opens a new physical connection per lease and closes it on `conn.Close()`; with `Pool: true`, up to `PoolMaxSize` (default 10) connections stay open and are reused. `PoolMinSize` applies to the pgx pool only.
 
 ---
 
@@ -434,3 +515,13 @@ go test ./...
 ```
 
 The cache suite runs against an in-process [miniredis](https://github.com/alicebob/miniredis) (the Go analogue of the Python suite's fakeredis), so no real cloud credentials are needed. AWS backends accept `Config.EndpointURL` for LocalStack/MinIO-style integration testing. Pub/Sub runs against the client library's in-process fake (`pstest`) through `PUBSUB_EMULATOR_HOST`, and every Firestore URI is parsed with the MongoDB driver's own connection-string parser, so a malformed URI fails in tests rather than at connect time.
+
+The live SQL suite runs against real servers and skips unless their URLs are set:
+
+```bash
+CLOUDRIFT_POSTGRES_URL=postgresql://user:pass@127.0.0.1:5432/db \
+CLOUDRIFT_MYSQL_URL=mysql://user:pass@127.0.0.1:3306/db \
+  go test ./integration ./sql -run 'SQL|Live'
+```
+
+The Databricks module has its own tests: `cd sql/databricks && go test ./...`.
