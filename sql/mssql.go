@@ -155,6 +155,7 @@ func newMSSQL(cfg Config, token tokenFunc) (*MSSQLBackend, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid MS SQL configuration: %w", core.ErrSQL, err)
 	}
+	applyLoginTimeout(&dsn, b.loginTimeout, b.extra)
 	if cfg.ServerCertificate != "" {
 		if err := pinServerCertificate(&dsn, cfg.ServerCertificate); err != nil {
 			return nil, err
@@ -245,6 +246,26 @@ func adoQuote(v string) string {
 
 // popKwarg removes key from kwargs case-insensitively and returns its value,
 // or def when absent (Python's _pop_kwarg).
+// applyLoginTimeout lets the login timeout cover the TCP dial. go-mssqldb
+// bounds the dial at 15s by default, which would cut a longer login timeout
+// short (ODBC's Connection Timeout covers the whole login). An explicit
+// "dial timeout" kwarg wins.
+func applyLoginTimeout(dsn *msdsn.Config, timeout time.Duration, extra map[string]string) {
+	if timeout > 0 && !hasKwarg(extra, "dial timeout") {
+		dsn.DialTimeout = timeout
+	}
+}
+
+// hasKwarg reports whether kwargs sets key, compared case-insensitively.
+func hasKwarg(kwargs map[string]string, key string) bool {
+	for k := range kwargs {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
 func popKwarg(kwargs map[string]string, key, def string) string {
 	for k, v := range kwargs {
 		if strings.EqualFold(k, key) {

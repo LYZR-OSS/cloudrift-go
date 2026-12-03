@@ -94,6 +94,20 @@ func TestMSSQLLoginTimeout(t *testing.T) {
 	}
 }
 
+func TestMSSQLLoginTimeoutCoversDial(t *testing.T) {
+	// The driver's 15s dial default must not cut the 30s login timeout short.
+	var dsn msdsn.Config
+	applyLoginTimeout(&dsn, 30*time.Second, nil)
+	if dsn.DialTimeout != 30*time.Second {
+		t.Fatalf("DialTimeout = %v; want the login timeout", dsn.DialTimeout)
+	}
+	dsn = msdsn.Config{DialTimeout: 7 * time.Second}
+	applyLoginTimeout(&dsn, 30*time.Second, map[string]string{"Dial Timeout": "7"})
+	if dsn.DialTimeout != 7*time.Second {
+		t.Fatalf("DialTimeout = %v; an explicit dial timeout should win", dsn.DialTimeout)
+	}
+}
+
 // blockingConnector never connects until its context ends.
 type blockingConnector struct{}
 
