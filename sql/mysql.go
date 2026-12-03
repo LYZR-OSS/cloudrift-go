@@ -20,6 +20,7 @@ import (
 //   - NewMySQLFromCredentials — static username/password
 //   - NewMySQLFromURL         — mysql://user:pass@host:3306/db
 //   - NewMySQLFromIAMAuth     — AWS RDS/Aurora IAM token per connection
+//   - NewMySQLFromGCPIAMAuth  — Cloud SQL IAM token
 type MySQLBackend struct {
 	*dbBackend
 	cfg   Config
@@ -69,6 +70,28 @@ func NewMySQLFromURL(cfg Config) (*MySQLBackend, error) {
 func NewMySQLFromIAMAuth(ctx context.Context, cfg Config) (*MySQLBackend, error) {
 	cfg.Port = portOrDefault(cfg.Port, mysqlDefaultPort)
 	token, err := rdsIAMToken(ctx, cfg.Host, cfg.Port, cfg.Username, cfg.Region)
+	if err != nil {
+		return nil, err
+	}
+	return newMySQL(cfg, token)
+}
+
+// NewMySQLFromGCPIAMAuth authenticates to Cloud SQL for MySQL with an IAM
+// access token as the password. No database password is stored. The
+// instance needs IAM database authentication on, and the principal added as a
+// database user with roles/cloudsql.instanceUser.
+//
+// cfg.Username is the principal's database username. MySQL usernames are
+// capped at 32 characters, so GCP uses only the local part of a service
+// account email (sa-name from sa-name@project.iam.gserviceaccount.com) — a
+// different rule from PostgreSQL. It is passed through untouched.
+//
+// The identity and token caching are as in NewPostgresFromGCPIAMAuth. TLS
+// defaults to "skip-verify" (encrypt, do not verify), the counterpart of
+// Python's ssl_disabled=False; disabling it takes an explicit
+// cfg.ConnectKwargs["tls"]. cfg.Port defaults to 3306.
+func NewMySQLFromGCPIAMAuth(cfg Config) (*MySQLBackend, error) {
+	token, err := cloudSQLIAMToken(cfg.gcpIdentity())
 	if err != nil {
 		return nil, err
 	}

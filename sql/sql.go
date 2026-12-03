@@ -116,6 +116,12 @@ type Config struct {
 	ClientID     string
 	ClientSecret string
 
+	// GCP Cloud SQL IAM auth (from_gcp_iam_auth). Unset means Application
+	// Default Credentials.
+	ServiceAccountFile string // path to a service-account JSON key
+	ServiceAccountJSON string // service-account JSON key contents (Python's service_account_info)
+	PreferMetadata     bool   // use the metadata server's attached service account only
+
 	// MSSQL.
 	ServerCertificate string // PEM of a self-signed server certificate to pin (from_credentials)
 
@@ -129,6 +135,10 @@ type Config struct {
 
 // defaultPoolMaxSize is Python's pool_max_size default on every engine.
 const defaultPoolMaxSize = 10
+
+func (c Config) gcpIdentity() gcpIdentity {
+	return gcpIdentity{file: c.ServiceAccountFile, json: c.ServiceAccountJSON, preferMetadata: c.PreferMetadata}
+}
 
 func (c Config) poolMaxSize() int {
 	if c.PoolMaxSize > 0 {
@@ -149,6 +159,7 @@ func (c Config) poolMaxSize() int {
 //	New(ctx, "mysql", "from_url", Config{URL: "mysql://u:p@db:3306/app"})
 //	New(ctx, "postgres", "from_iam_auth", Config{Host: "x.rds.amazonaws.com", Username: "svc", Database: "app", Region: "us-east-1"})
 //	New(ctx, "postgres", "from_entra_managed_identity", Config{Host: "x.postgres.database.azure.com", Username: "svc-identity", Database: "app"})
+//	New(ctx, "postgres", "from_gcp_iam_auth", Config{Host: "10.20.0.5", Username: "sa@project.iam", Database: "app"})
 //	New(ctx, "azuresql", "from_entra_service_principal", Config{Host: "x.database.windows.net", Database: "app",
 //	    TenantID: "...", ClientID: "...", ClientSecret: "..."})
 //	New(ctx, "mssql", "from_credentials", Config{Host: "x.database.windows.net", Database: "app", Username: "u", Password: "p"})
@@ -168,6 +179,8 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 			return newPostgresIAM(ctx, dialect, cfg)
 		case "from_entra_managed_identity":
 			return newPostgresEntraMI(dialect, cfg)
+		case "from_gcp_iam_auth":
+			return newPostgresGCP(dialect, cfg)
 		}
 	case "mysql":
 		switch authMethod {
@@ -177,6 +190,8 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 			return NewMySQLFromURL(cfg)
 		case "from_iam_auth":
 			return NewMySQLFromIAMAuth(ctx, cfg)
+		case "from_gcp_iam_auth":
+			return NewMySQLFromGCPIAMAuth(cfg)
 		}
 	case "mssql", "azuresql", "sqlserver":
 		switch authMethod {

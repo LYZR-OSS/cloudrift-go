@@ -30,6 +30,7 @@ import (
 //   - NewPostgresFromURL         — postgresql://user:pass@host:5432/db
 //   - NewPostgresFromIAMAuth     — AWS RDS/Aurora IAM token per connection
 //   - NewPostgresFromEntraManagedIdentity — Azure Entra token per connection
+//   - NewPostgresFromGCPIAMAuth  — Cloud SQL / AlloyDB IAM token
 //
 // Redshift is reached through New(ctx, "redshift", ...), which defaults
 // client_encoding to utf8 for from_credentials and from_url.
@@ -114,6 +115,37 @@ func newPostgresEntraMI(dialect string, cfg Config) (*PostgresBackend, error) {
 func newPostgresEntra(dialect string, cfg Config, cred azcore.TokenCredential) (*PostgresBackend, error) {
 	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
 	return newPostgres(dialect, cfg, entraToken(cred, entraOSSRDBMSScope, "PostgreSQL"))
+}
+
+// NewPostgresFromGCPIAMAuth authenticates to Cloud SQL or AlloyDB for
+// PostgreSQL with an IAM access token in place of a password. No database
+// password is stored. The instance needs IAM database authentication on, and
+// the principal added as a database user with roles/cloudsql.instanceUser.
+//
+// cfg.Username is the principal's database username, which GCP derives per
+// engine: for PostgreSQL a service-account email without the
+// ".gserviceaccount.com" suffix (sa@project.iam), or a person's full email.
+// It is passed through untouched — use what the instance's user list shows.
+//
+// The identity is cfg.ServiceAccountJSON, cfg.ServiceAccountFile,
+// cfg.PreferMetadata (the metadata server only), or Application Default
+// Credentials. It is built on first use and its token refreshed only when
+// expired. sslmode defaults to "require"; cfg.Port defaults to 5432.
+//
+// Python's from_gcp_iam_auth takes no pool arguments, though its pool code
+// handles GCP tokens; here cfg.Pool and the pgx Pool work as for the other
+// auth methods.
+func NewPostgresFromGCPIAMAuth(cfg Config) (*PostgresBackend, error) {
+	return newPostgresGCP("postgresql", cfg)
+}
+
+func newPostgresGCP(dialect string, cfg Config) (*PostgresBackend, error) {
+	token, err := cloudSQLIAMToken(cfg.gcpIdentity())
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
+	return newPostgres(dialect, cfg, token)
 }
 
 func newPostgresFromURL(dialect string, cfg Config) (*PostgresBackend, error) {
