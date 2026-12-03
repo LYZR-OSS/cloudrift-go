@@ -147,12 +147,14 @@ func mysqlConfig(cfg Config, tokenAuth bool) (*mysql.Config, error) {
 			params.Set("tls", "preferred")
 		}
 	}
-	mc, err := mysql.ParseDSN("/?" + params.Encode())
+	// The address goes into the DSN, not onto the parsed config: ParseDSN
+	// derives the TLS ServerName from it, and would otherwise derive it from
+	// its 127.0.0.1 default, so verified TLS would check the wrong name.
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	mc, err := mysql.ParseDSN("tcp(" + addr + ")/?" + params.Encode())
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid MySQL connection parameters: %w", core.ErrSQL, err)
 	}
-	mc.Net = "tcp"
-	mc.Addr = net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	mc.User = cfg.Username
 	mc.DBName = cfg.Database
 	if !tokenAuth {

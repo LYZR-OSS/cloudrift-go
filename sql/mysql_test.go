@@ -2,10 +2,13 @@ package sql
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/LYZR-OSS/cloudrift-go/core"
 )
@@ -53,6 +56,32 @@ func TestMySQLTLSOverride(t *testing.T) {
 	}
 	if mc.TLSConfig != "false" || mc.TLS != nil {
 		t.Fatalf("TLSConfig = %q; want an explicit tls=false honoured", mc.TLSConfig)
+	}
+}
+
+func TestMySQLVerifiedTLSChecksTheConfiguredHost(t *testing.T) {
+	// Verified TLS must check the certificate against cfg.Host, for the token
+	// default (tls=true) and for a caller-registered CA config.
+	if err := mysql.RegisterTLSConfig("cloudrift-test-ca", &tls.Config{MinVersion: tls.VersionTLS12}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mysql.DeregisterTLSConfig("cloudrift-test-ca") })
+	for _, tc := range []struct {
+		host string
+		tls  string
+	}{
+		{"db.example.com", ""},
+		{"db.example.com", "true"},
+		{"db.example.com", "cloudrift-test-ca"},
+		{"2001:db8::7", "true"},
+	} {
+		mc, err := mysqlConfig(Config{Host: tc.host, Port: 3306, ConnectKwargs: map[string]string{"tls": tc.tls}}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mc.TLS == nil || mc.TLS.InsecureSkipVerify || mc.TLS.ServerName != tc.host {
+			t.Fatalf("host %q tls=%q: TLS = %+v; want ServerName %q, verified", tc.host, tc.tls, mc.TLS, tc.host)
+		}
 	}
 }
 
