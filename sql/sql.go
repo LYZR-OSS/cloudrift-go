@@ -1,0 +1,114 @@
+// Package sql is a connection and authentication factory for relational
+// databases across clouds: static credentials, AWS RDS/Aurora IAM tokens,
+// Azure Entra tokens, and GCP Cloud SQL IAM tokens.
+//
+// It abstracts how a service connects and authenticates, not how it queries.
+// A Backend hands back native Go handles — a database/sql *sql.DB for every
+// engine, plus a *pgxpool.Pool for PostgreSQL — and the caller uses the
+// driver's own API for queries, transactions, and dialect-specific SQL.
+//
+//	b, err := sql.New(ctx, "postgres", "from_credentials", sql.Config{
+//	    Host: "db", Port: 5432, Username: "u", Password: "p", Database: "app", Pool: true})
+//	rows, err := b.DB().QueryContext(ctx, "SELECT 1")
+//
+// Token auth (IAM, Entra, Cloud SQL IAM) authenticates every new physical
+// connection with a fresh short-lived token, so neither the caller nor the
+// pool ever holds an expired one. That is the Go equivalent of the Python
+// library's "a fresh token per connect()" contract.
+//
+// The package name shadows database/sql; import one of them under an alias:
+//
+//	import cloudsql "github.com/LYZR-OSS/cloudrift-go/sql"
+//
+// Ports cloudrift (Python) cloudrift/sql.
+package sql
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+// Backend is a connected, authenticated database. Construct it once at
+// service startup via New and share it; release it at shutdown with Close.
+//
+// Mapping from the Python SQLBackend:
+//
+//	connect(timeout) / acquire(timeout)  ->  Connect(ctx)   (deadline from ctx)
+//	pooling (pool=True)                  ->  Config.Pool, applied to DB()
+//	close()                              ->  Close(ctx)
+//	dialect                              ->  Dialect()
+type Backend interface {
+	// Dialect is the engine family: "postgresql", "redshift", "mysql",
+	// "mssql", "oracle", or "databricks".
+	Dialect() string
+
+	// DB returns the backend's database/sql handle. Every physical connection
+	// it opens authenticates through the backend, minting a fresh token for
+	// token auth. Without Config.Pool it keeps no idle connections, so each
+	// connection is opened fresh and closed on release (Python's non-pooled
+	// connect()/acquire()); with Config.Pool idle connections are reused, up
+	// to Config.PoolMaxSize.
+	DB() *sql.DB
+
+	// Connect leases one authenticated connection for the caller, who must
+	// Close it. It is a fresh physical connection unless Config.Pool is set,
+	// in which case it may be a pooled one.
+	Connect(ctx context.Context) (*sql.Conn, error)
+
+	// HealthCheck reports whether the database is reachable and accepts the
+	// backend's credentials (never errors). Go-only: the Python backends have
+	// no health check.
+	HealthCheck(ctx context.Context) bool
+
+	// Close releases the backend's pools. Connections already leased through
+	// Connect are closed as they are returned.
+	Close(ctx context.Context) error
+}
+
+// Config carries the union of engine and auth-method options, like the
+// Python factory's keyword arguments. Only the fields relevant to the chosen
+// provider and auth method are read.
+type Config struct {
+	// URL is a connection URL for from_url, e.g.
+	// postgresql://user:pass@host:5432/db. The scheme is ignored.
+	URL string
+
+	// Host is the server name. Python's `host` (Postgres, MySQL, Oracle,
+	// Databricks) and `server` (MSSQL).
+	Host string
+	// Port is the server port; 0 selects the engine default.
+	Port int
+	// Username is Python's `user` (Postgres, MySQL) and `username` (MSSQL,
+	// Oracle). For token auth it is the database user mapped to the identity.
+	Username string
+	Password string
+	Database string
+
+	// ConnectKwargs are extra driver connection parameters, passed through as
+	// given (Python's connect_kwargs / connection_kwargs). Keys and values
+	// are driver-specific; see each engine's constructor.
+	ConnectKwargs map[string]string
+	// ConnectTimeout bounds opening a connection (Python's connect(timeout=)).
+	// 0 uses the engine default; a context deadline also applies.
+	ConnectTimeout time.Duration
+
+	// Pool keeps idle connections in DB() for reuse (Python's pool=True).
+	Pool bool
+	// PoolMinSize is the minimum number of open connections. Only the pgx
+	// pool (PostgreSQL) can hold a minimum; database/sql cannot.
+	PoolMinSize int
+	// PoolMaxSize caps open connections when Pool is set; 0 means 10, the
+	// Python default.
+	PoolMaxSize int
+}
+
+// defaultPoolMaxSize is Python's pool_max_size default on every engine.
+const defaultPoolMaxSize = 10
+
+func (c Config) poolMaxSize() int {
+	if c.PoolMaxSize > 0 {
+		return c.PoolMaxSize
+	}
+	return defaultPoolMaxSize
+}

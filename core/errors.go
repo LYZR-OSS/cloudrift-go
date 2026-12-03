@@ -33,6 +33,7 @@ var (
 	ErrSecret    = fmt.Errorf("%w: secret", ErrCloudRift)
 	ErrPubSub    = fmt.Errorf("%w: pubsub", ErrCloudRift)
 	ErrEmail     = fmt.Errorf("%w: email", ErrCloudRift)
+	ErrSQL       = fmt.Errorf("%w: sql", ErrCloudRift)
 )
 
 // Storage errors.
@@ -78,6 +79,14 @@ var (
 	ErrRecipientRejected = fmt.Errorf("%w: recipient rejected", ErrEmail)
 	ErrSenderUnverified  = fmt.Errorf("%w: sender unverified", ErrEmail)
 	ErrEmailThrottled    = fmt.Errorf("%w: throttled", ErrEmail)
+)
+
+// SQL errors. The sql package returns native database/sql and pgx handles,
+// so query errors come from the driver directly; only connection
+// construction and credential acquisition are wrapped.
+var (
+	ErrSQLConnection = fmt.Errorf("%w: connection failed", ErrSQL)
+	ErrSQLAuth       = fmt.Errorf("%w: auth failed", ErrSQL)
 )
 
 // Ptr returns a pointer to v. Useful for optional config fields like
