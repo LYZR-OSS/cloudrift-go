@@ -192,6 +192,10 @@ func TestPostgresPoolIsCachedAndClosed(t *testing.T) {
 	if b.pool != nil {
 		t.Fatal("Close did not release the pool")
 	}
+	// A closed backend builds no new pool, which nothing would close.
+	if p, err := b.Pool(ctx); p != nil || !errors.Is(err, core.ErrSQLConnection) {
+		t.Fatalf("Pool after Close = %v, %v; want core.ErrSQLConnection", p, err)
+	}
 }
 
 func TestNewDispatch(t *testing.T) {

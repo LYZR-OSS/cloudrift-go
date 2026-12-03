@@ -40,8 +40,9 @@ type PostgresBackend struct {
 	connConfig *pgx.ConnConfig // without a password when token is set
 	token      tokenFunc       // nil for static credentials
 
-	poolMu sync.Mutex
-	pool   *pgxpool.Pool
+	poolMu     sync.Mutex
+	pool       *pgxpool.Pool
+	poolClosed bool // set by Close; Pool then refuses to build a new pool
 }
 
 var _ Backend = (*PostgresBackend)(nil)
@@ -282,6 +283,9 @@ func (b *PostgresBackend) PoolConfig() (*pgxpool.Config, error) {
 func (b *PostgresBackend) Pool(ctx context.Context) (*pgxpool.Pool, error) {
 	b.poolMu.Lock()
 	defer b.poolMu.Unlock()
+	if b.poolClosed {
+		return nil, fmt.Errorf("%w: the backend is closed", core.ErrSQLConnection)
+	}
 	if b.pool != nil {
 		return b.pool, nil
 	}
@@ -300,6 +304,7 @@ func (b *PostgresBackend) Pool(ctx context.Context) (*pgxpool.Pool, error) {
 func (b *PostgresBackend) closePool() {
 	b.poolMu.Lock()
 	defer b.poolMu.Unlock()
+	b.poolClosed = true
 	if b.pool != nil {
 		b.pool.Close()
 		b.pool = nil
