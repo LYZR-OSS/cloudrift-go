@@ -108,6 +108,13 @@ type Config struct {
 
 	// MSSQL.
 	ServerCertificate string // PEM of a self-signed server certificate to pin (from_credentials)
+
+	// Oracle.
+	ServiceName    string // service name; set this or SID
+	SID            string
+	Protocol       string // "tcp" (default) or "tcps"
+	WalletPath     string // directory holding the wallet, for thin-mode mTLS
+	WalletPassword string
 }
 
 // defaultPoolMaxSize is Python's pool_max_size default on every engine.
@@ -124,7 +131,7 @@ func (c Config) poolMaxSize() int {
 // auth_method, **kwargs).
 //
 // provider (case-insensitive) is "postgres"/"postgresql", "redshift",
-// "mysql", or "mssql"/"azuresql"/"sqlserver".
+// "mysql", "mssql"/"azuresql"/"sqlserver", or "oracle".
 // authMethod names the constructor, exactly as in the Python library:
 //
 //	New(ctx, "postgres", "from_credentials", Config{Host: "db", Username: "u", Password: "p", Database: "app"})
@@ -156,9 +163,13 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 		case "from_credentials":
 			return NewMSSQLFromCredentials(cfg)
 		}
+	case "oracle":
+		if authMethod == "from_credentials" {
+			return NewOracleFromCredentials(cfg)
+		}
 	default:
-		return nil, fmt.Errorf("%w: unknown SQL provider %q (choose 'postgres', 'redshift', 'mysql', or 'mssql'/'azuresql')",
-			core.ErrSQL, provider)
+		return nil, fmt.Errorf("%w: unknown SQL provider %q (choose 'postgres', 'redshift', 'mysql', "+
+			"'mssql'/'azuresql', or 'oracle')", core.ErrSQL, provider)
 	}
 	return nil, fmt.Errorf("%w: provider %q has no auth method %q", core.ErrSQL, provider, authMethod)
 }
