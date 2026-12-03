@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/LYZR-OSS/cloudrift-go/core"
 )
@@ -57,6 +58,23 @@ func (b *dbBackend) Close(context.Context) error {
 	}
 	b.onClose = nil
 	return b.db.Close()
+}
+
+// loginTimeoutConnector bounds each physical connection attempt — dial, TLS,
+// and login — with a deadline, for drivers whose own timeout setting means
+// something else (Python's ODBC "Connection Timeout" and asyncio.wait_for).
+type loginTimeoutConnector struct {
+	driver.Connector
+	timeout time.Duration
+}
+
+func (c loginTimeoutConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if c.timeout <= 0 {
+		return c.Connector.Connect(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	return c.Connector.Connect(ctx)
 }
 
 // connectError translates a connection failure. A credential failure is
