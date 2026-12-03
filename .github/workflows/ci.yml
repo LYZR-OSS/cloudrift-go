@@ -14,6 +14,33 @@ jobs:
   # Runs on every push to main AND on every PR — this is the gate before merge.
   test:
     runs-on: ubuntu-latest
+    # Real PostgreSQL and MySQL servers for the live SQL tests
+    # (integration/sql_test.go, sql/live_test.go), which skip without the URLs.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cloudrift
+          POSTGRES_PASSWORD: cloudrift-test
+          POSTGRES_DB: cloudrift
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U cloudrift"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: cloudrift-root
+          MYSQL_USER: cloudrift
+          MYSQL_PASSWORD: cloudrift-test
+          MYSQL_DATABASE: cloudrift
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucloudrift -pcloudrift-test"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+    env:
+      CLOUDRIFT_POSTGRES_URL: postgresql://cloudrift:cloudrift-test@127.0.0.1:5432/cloudrift
+      CLOUDRIFT_MYSQL_URL: mysql://cloudrift:cloudrift-test@127.0.0.1:3306/cloudrift
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
