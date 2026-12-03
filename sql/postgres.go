@@ -68,12 +68,21 @@ func NewPostgresFromURL(cfg Config) (*PostgresBackend, error) {
 	return newPostgresFromURL("postgresql", cfg)
 }
 
+// tokenSSLMode is the default sslmode for token auth (IAM, Entra, Cloud SQL).
+// The token is a working credential, so it goes only to a server whose
+// certificate and hostname verify. Python defaults to "require", which
+// encrypts without verifying; a caller can still choose that, or any other
+// mode, through cfg.ConnectKwargs["sslmode"].
+const tokenSSLMode = "verify-full"
+
 // NewPostgresFromIAMAuth authenticates to AWS RDS/Aurora PostgreSQL with an
 // IAM auth token, minted for every new physical connection and used in place
 // of a password. cfg.Username is the database user granted rds_iam;
-// cfg.Region is required. IAM auth requires TLS, so sslmode defaults to
-// "require" unless cfg.ConnectKwargs sets it. cfg.Pool and the pgx Pool work
-// as with static credentials; each pooled connection mints its own token.
+// cfg.Region is required. sslmode defaults to "verify-full" (see
+// tokenSSLMode); RDS certificates chain to the RDS CA bundle, which is not in
+// the system trust store, so pass its path as cfg.ConnectKwargs["sslrootcert"].
+// cfg.Pool and the pgx Pool work as with static credentials; each pooled
+// connection mints its own token.
 func NewPostgresFromIAMAuth(ctx context.Context, cfg Config) (*PostgresBackend, error) {
 	return newPostgresIAM(ctx, "postgresql", cfg)
 }
@@ -84,7 +93,7 @@ func newPostgresIAM(ctx context.Context, dialect string, cfg Config) (*PostgresB
 	if err != nil {
 		return nil, err
 	}
-	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
+	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", tokenSSLMode)
 	return newPostgres(dialect, cfg, token)
 }
 
@@ -92,8 +101,9 @@ func newPostgresIAM(ctx context.Context, dialect string, cfg Config) (*PostgresB
 // PostgreSQL with a Microsoft Entra access token, used in place of a password
 // on every new physical connection. cfg.Username is the Entra principal's
 // role name on the server. cfg.ClientID selects a user-assigned managed
-// identity; empty means the system-assigned one. Entra auth requires TLS, so
-// sslmode defaults to "require" unless cfg.ConnectKwargs sets it.
+// identity; empty means the system-assigned one. sslmode defaults to
+// "verify-full" (see tokenSSLMode); Azure's server certificates chain to
+// public roots, so the system trust store verifies them.
 //
 // The identity resolves through core.NewAzureCredential — workload identity,
 // then managed identity, then the Azure CLI — so the same code runs on AKS
@@ -113,7 +123,7 @@ func newPostgresEntraMI(dialect string, cfg Config) (*PostgresBackend, error) {
 }
 
 func newPostgresEntra(dialect string, cfg Config, cred azcore.TokenCredential) (*PostgresBackend, error) {
-	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
+	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", tokenSSLMode)
 	return newPostgres(dialect, cfg, entraToken(cred, entraOSSRDBMSScope, "PostgreSQL"))
 }
 
@@ -130,7 +140,10 @@ func newPostgresEntra(dialect string, cfg Config, cred azcore.TokenCredential) (
 // The identity is cfg.ServiceAccountJSON, cfg.ServiceAccountFile,
 // cfg.PreferMetadata (the metadata server only), or Application Default
 // Credentials. It is built on first use and its token refreshed only when
-// expired. sslmode defaults to "require"; cfg.Port defaults to 5432.
+// expired. cfg.Port defaults to 5432. sslmode defaults to "verify-full" (see
+// tokenSSLMode). Cloud SQL's per-instance server CA is not in the system
+// trust store and its certificates do not name the instance IP, so pass
+// cfg.ConnectKwargs{"sslmode": "verify-ca", "sslrootcert": <server CA>}.
 //
 // Python's from_gcp_iam_auth takes no pool arguments, though its pool code
 // handles GCP tokens; here cfg.Pool and the pgx Pool work as for the other
@@ -144,7 +157,7 @@ func newPostgresGCP(dialect string, cfg Config) (*PostgresBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
+	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", tokenSSLMode)
 	return newPostgres(dialect, cfg, token)
 }
 

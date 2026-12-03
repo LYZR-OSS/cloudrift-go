@@ -78,8 +78,11 @@ func TestLiveTokenPerConnectionMySQL(t *testing.T) {
 	}
 	ctx := context.Background()
 	var minted atomic.Int32
-	// Token settings: cleartext plugin allowed, TLS required (skip-verify).
-	b, err := newMySQL(Config{Host: p.Host, Port: p.Port, Username: p.Username, Database: p.Database},
+	// Token settings: cleartext plugin allowed, TLS required. A local test
+	// server's certificate is self-signed, so verification is turned off here
+	// the way a caller would: explicitly.
+	b, err := newMySQL(Config{Host: p.Host, Port: p.Port, Username: p.Username, Database: p.Database,
+		ConnectKwargs: map[string]string{"tls": "skip-verify"}},
 		countingToken(p.Password, &minted))
 	if err != nil {
 		t.Fatal(err)

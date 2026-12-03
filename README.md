@@ -455,7 +455,18 @@ ok := db.HealthCheck(ctx)
 err = db.Close(ctx)
 ```
 
-Token auth (IAM, Entra, Cloud SQL) mints the token when each physical connection opens, never per query, so long-lived pools keep working after a token expires. Token modes require TLS: PostgreSQL defaults to `sslmode=require`; MySQL turns on TLS (encrypted, certificate not verified, as with the Python connector; override with `ConnectKwargs{"tls": ...}`) and the cleartext plugin. `ConnectKwargs` passes driver options through (libpq keywords for PostgreSQL, DSN parameters for MySQL, connection-string keys for SQL Server, URL options for Oracle).
+Token auth (IAM, Entra, Cloud SQL) mints the token when each physical connection opens, never per query, so long-lived pools keep working after a token expires. Token modes send the token only to a verified server: PostgreSQL defaults to `sslmode=verify-full`, MySQL to `tls=true` (plus the cleartext plugin the token needs), and SQL Server to `Encrypt=yes` with `TrustServerCertificate=no`. Azure certificates verify against the system trust store. RDS and Cloud SQL certificates chain to provider CAs that are not in it, so pass the CA:
+
+```go
+// RDS PostgreSQL: the RDS CA bundle (https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem)
+ConnectKwargs: map[string]string{"sslrootcert": "/etc/ssl/rds-global-bundle.pem"}
+// Cloud SQL PostgreSQL: the instance's server CA; its certificates do not name the IP, so verify-ca
+ConnectKwargs: map[string]string{"sslmode": "verify-ca", "sslrootcert": "/etc/ssl/cloudsql-server-ca.pem"}
+// MySQL: register a tls.Config holding the CA with mysql.RegisterTLSConfig("rds", cfg), then
+ConnectKwargs: map[string]string{"tls": "rds"}
+```
+
+This is stricter than the Python library, which encrypts without verifying (`sslmode=require`, `ssl_disabled=False`). That weaker mode stays available as an explicit `ConnectKwargs` setting. `ConnectKwargs` passes driver options through (libpq keywords for PostgreSQL, DSN parameters for MySQL, connection-string keys for SQL Server, URL options for Oracle).
 
 **PostgreSQL extras.** `*sql.PostgresBackend` also exposes a native [pgxpool](https://pkg.go.dev/github.com/jackc/pgx/v5/pgxpool) that uses the same token hook through `BeforeConnect`:
 

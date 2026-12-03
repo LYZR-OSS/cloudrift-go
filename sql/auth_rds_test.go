@@ -68,10 +68,11 @@ func TestPostgresIAMDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeBackend(t, b)
-	// IAM auth requires TLS: sslmode=require — TLS, no plaintext fallback, no verification.
+	// Token auth verifies the server by default: sslmode=verify-full — TLS, no
+	// plaintext fallback, certificate and hostname checked.
 	cc := b.connConfig
-	if cc.TLSConfig == nil || !cc.TLSConfig.InsecureSkipVerify || len(cc.Fallbacks) != 0 {
-		t.Fatal("sslmode should default to require")
+	if cc.TLSConfig == nil || cc.TLSConfig.InsecureSkipVerify || cc.TLSConfig.ServerName == "" || len(cc.Fallbacks) != 0 {
+		t.Fatal("sslmode should default to verify-full")
 	}
 	if cc.Password != "" || cc.Port != 5432 {
 		t.Fatalf("password set=%v port=%d; want no static password, port 5432", cc.Password != "", cc.Port)

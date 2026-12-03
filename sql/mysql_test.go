@@ -57,12 +57,12 @@ func TestMySQLTLSOverride(t *testing.T) {
 }
 
 func TestMySQLTokenAuthConfig(t *testing.T) {
-	// The settings an IAM token needs: cleartext plugin, TLS required, no static password.
+	// The settings an IAM token needs: cleartext plugin, verified TLS, no static password.
 	mc, err := mysqlConfig(Config{Host: "h", Port: 3306, Password: "ignored"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !mc.AllowCleartextPasswords || mc.TLSConfig != "skip-verify" || mc.Passwd != "" {
+	if !mc.AllowCleartextPasswords || mc.TLSConfig != "true" || mc.Passwd != "" {
 		t.Fatalf("token config: cleartext=%v tls=%q passwd set=%v", mc.AllowCleartextPasswords, mc.TLSConfig, mc.Passwd != "")
 	}
 }

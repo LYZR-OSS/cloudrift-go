@@ -63,10 +63,10 @@ func NewMySQLFromURL(cfg Config) (*MySQLBackend, error) {
 // cfg.Region is required.
 //
 // The token travels through MySQL's cleartext auth plugin, which this
-// enables, so TLS defaults to "skip-verify" (encrypt, do not verify) —
-// mysql-connector likewise refuses cleartext auth without TLS. To verify
-// the server, register the RDS CA bundle with mysql.RegisterTLSConfig and
-// pass its name as cfg.ConnectKwargs["tls"].
+// enables, so TLS defaults to "true": the server certificate and hostname are
+// verified against the system roots. RDS certificates chain to the RDS CA
+// bundle, which the system roots lack: register it with
+// mysql.RegisterTLSConfig and pass that name as cfg.ConnectKwargs["tls"].
 func NewMySQLFromIAMAuth(ctx context.Context, cfg Config) (*MySQLBackend, error) {
 	cfg.Port = portOrDefault(cfg.Port, mysqlDefaultPort)
 	token, err := rdsIAMToken(ctx, cfg.Host, cfg.Port, cfg.Username, cfg.Region)
@@ -87,8 +87,10 @@ func NewMySQLFromIAMAuth(ctx context.Context, cfg Config) (*MySQLBackend, error)
 // different rule from PostgreSQL. It is passed through untouched.
 //
 // The identity and token caching are as in NewPostgresFromGCPIAMAuth. TLS
-// defaults to "skip-verify" (encrypt, do not verify), the counterpart of
-// Python's ssl_disabled=False; disabling it takes an explicit
+// defaults to "true" (verified against the system roots). Cloud SQL's
+// per-instance server CA is not in them, and its certificates do not name the
+// instance IP: register a tls.Config with that CA (and a ServerName matching
+// the certificate) via mysql.RegisterTLSConfig and pass its name as
 // cfg.ConnectKwargs["tls"]. cfg.Port defaults to 3306.
 func NewMySQLFromGCPIAMAuth(cfg Config) (*MySQLBackend, error) {
 	token, err := cloudSQLIAMToken(cfg.gcpIdentity())
@@ -130,7 +132,9 @@ func newMySQL(cfg Config, token tokenFunc) (*MySQLBackend, error) {
 
 // mysqlConfig builds the driver config. tokenAuth selects the settings an
 // IAM token needs: the cleartext auth plugin (the token is sent as is) and
-// mandatory TLS, since mysql-connector refuses cleartext auth without TLS.
+// verified TLS ("true": certificate and hostname checked against the system
+// roots), so the token goes only to the real server. Python defaults to
+// encrypt-without-verify; ConnectKwargs["tls"] still selects any mode.
 func mysqlConfig(cfg Config, tokenAuth bool) (*mysql.Config, error) {
 	params := url.Values{}
 	for k, v := range cfg.ConnectKwargs {
@@ -138,7 +142,7 @@ func mysqlConfig(cfg Config, tokenAuth bool) (*mysql.Config, error) {
 	}
 	if params.Get("tls") == "" {
 		if tokenAuth {
-			params.Set("tls", "skip-verify")
+			params.Set("tls", "true")
 		} else {
 			params.Set("tls", "preferred")
 		}

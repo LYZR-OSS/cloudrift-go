@@ -162,8 +162,8 @@ func TestPostgresGCPIAMRequiresTLSByDefault(t *testing.T) {
 	}
 	closeBackend(t, b)
 	cc := b.connConfig
-	if cc.TLSConfig == nil || len(cc.Fallbacks) != 0 || cc.Port != 5432 || b.token == nil {
-		t.Fatalf("want sslmode=require, port 5432, token auth; got port %d", cc.Port)
+	if cc.TLSConfig == nil || cc.TLSConfig.InsecureSkipVerify || len(cc.Fallbacks) != 0 || cc.Port != 5432 || b.token == nil {
+		t.Fatalf("want sslmode=verify-full, port 5432, token auth; got port %d", cc.Port)
 	}
 }
 
@@ -249,8 +249,8 @@ func TestMySQLGCPIAMDefaults(t *testing.T) {
 		t.Fatalf("port=%d user=%q", b.cfg.Port, b.cfg.Username)
 	}
 	mc, _ := mysqlConfig(b.cfg, true)
-	if mc.TLSConfig != "skip-verify" || !mc.AllowCleartextPasswords {
-		t.Fatalf("tls=%q cleartext=%v; want TLS required", mc.TLSConfig, mc.AllowCleartextPasswords)
+	if mc.TLSConfig != "true" || !mc.AllowCleartextPasswords {
+		t.Fatalf("tls=%q cleartext=%v; want verified TLS", mc.TLSConfig, mc.AllowCleartextPasswords)
 	}
 	tok, err := b.token(context.Background())
 	if err != nil || tok != "ya29.token-1" {

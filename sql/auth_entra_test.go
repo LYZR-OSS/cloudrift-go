@@ -44,9 +44,11 @@ func TestPostgresEntra(t *testing.T) {
 	}
 	closeBackend(t, b)
 
-	// Entra auth requires TLS: sslmode=require by default.
-	if b.connConfig.TLSConfig == nil || len(b.connConfig.Fallbacks) != 0 || b.connConfig.Password != "" {
-		t.Fatal("want sslmode=require and no static password")
+	// Token auth verifies the server by default: sslmode=verify-full.
+	tc := b.connConfig.TLSConfig
+	if tc == nil || tc.InsecureSkipVerify || tc.ServerName != "x.postgres.database.azure.com" ||
+		len(b.connConfig.Fallbacks) != 0 || b.connConfig.Password != "" {
+		t.Fatal("want sslmode=verify-full and no static password")
 	}
 	// Pooling works with Entra on PostgreSQL (Python pool=True), each
 	// physical connection asking for a token — the inference-svc pattern.
@@ -95,13 +97,13 @@ func TestNewPostgresEntraManagedIdentity(t *testing.T) {
 	if b.(*PostgresBackend).token == nil {
 		t.Fatal("no token source")
 	}
-	b2, err := NewPostgresFromEntraManagedIdentity(Config{Host: "h", ConnectKwargs: map[string]string{"sslmode": "verify-full"}})
+	b2, err := NewPostgresFromEntraManagedIdentity(Config{Host: "h", ConnectKwargs: map[string]string{"sslmode": "require"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	closeBackend(t, b2)
-	if b2.connConfig.TLSConfig == nil || b2.connConfig.TLSConfig.InsecureSkipVerify {
-		t.Fatal("an explicit sslmode should win over the require default")
+	if b2.connConfig.TLSConfig == nil || !b2.connConfig.TLSConfig.InsecureSkipVerify {
+		t.Fatal("an explicit sslmode should win over the verify-full default")
 	}
 }
 
