@@ -26,7 +26,11 @@ package sql
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"strings"
 	"time"
+
+	"github.com/LYZR-OSS/cloudrift-go/core"
 )
 
 // Backend is a connected, authenticated database. Construct it once at
@@ -111,4 +115,31 @@ func (c Config) poolMaxSize() int {
 		return c.PoolMaxSize
 	}
 	return defaultPoolMaxSize
+}
+
+// New instantiates a SQL backend. Ports Python's get_sql(provider,
+// auth_method, **kwargs).
+//
+// provider (case-insensitive) is "postgres"/"postgresql" or "redshift".
+// authMethod names the constructor, exactly as in the Python library:
+//
+//	New(ctx, "postgres", "from_credentials", Config{Host: "db", Username: "u", Password: "p", Database: "app"})
+//	New(ctx, "postgres", "from_url", Config{URL: "postgresql://u:p@db:5432/app"})
+func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend, error) {
+	switch p := strings.ToLower(provider); p {
+	case "postgres", "postgresql", "redshift":
+		dialect := "postgresql"
+		if p == "redshift" {
+			dialect = "redshift"
+		}
+		switch authMethod {
+		case "from_credentials":
+			return newRedshiftAware(dialect, cfg)
+		case "from_url":
+			return newPostgresFromURL(dialect, cfg)
+		}
+	default:
+		return nil, fmt.Errorf("%w: unknown SQL provider %q (choose 'postgres' or 'redshift')", core.ErrSQL, provider)
+	}
+	return nil, fmt.Errorf("%w: provider %q has no auth method %q", core.ErrSQL, provider, authMethod)
 }
