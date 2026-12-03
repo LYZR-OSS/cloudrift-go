@@ -61,6 +61,9 @@ func TestOracleWallet(t *testing.T) {
 }
 
 func TestOracleValidation(t *testing.T) {
+	if _, err := oracleURL(Config{Host: "h"}); !errors.Is(err, core.ErrSQL) {
+		t.Fatalf("neither ServiceName nor SID: err = %v; want core.ErrSQL", err)
+	}
 	if _, err := oracleURL(Config{Host: "h", ServiceName: "s", SID: "x"}); !errors.Is(err, core.ErrSQL) {
 		t.Fatalf("both service name and SID: err = %v; want core.ErrSQL", err)
 	}

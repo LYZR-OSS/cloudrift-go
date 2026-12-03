@@ -47,8 +47,8 @@ func NewOracleFromCredentials(cfg Config) (*OracleBackend, error) {
 // oracleURL renders the go-ora connection URL from the Python
 // ConnectParams fields.
 func oracleURL(cfg Config) (string, error) {
-	if cfg.ServiceName != "" && cfg.SID != "" {
-		return "", fmt.Errorf("%w: set ServiceName or SID, not both", core.ErrSQL)
+	if (cfg.ServiceName == "") == (cfg.SID == "") {
+		return "", fmt.Errorf("%w: set exactly one of ServiceName or SID", core.ErrSQL)
 	}
 	opts := make(map[string]string, len(cfg.ConnectKwargs)+4)
 	for k, v := range cfg.ConnectKwargs {
