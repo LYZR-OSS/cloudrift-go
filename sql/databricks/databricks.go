@@ -42,6 +42,7 @@ const defaultPort = 443
 type Backend struct {
 	db     *sql.DB
 	target string
+	token  string // redacted from connect errors
 }
 
 var _ cloudsql.Backend = (*Backend)(nil)
@@ -101,7 +102,7 @@ func NewFromToken(cfg cloudsql.Config) (*Backend, error) {
 	} else {
 		db.SetMaxIdleConns(0)
 	}
-	return &Backend{db: db, target: fmt.Sprintf("Databricks at %s:%d", cfg.Host, cfg.Port)}, nil
+	return &Backend{db: db, target: fmt.Sprintf("Databricks at %s:%d", cfg.Host, cfg.Port), token: cfg.Token}, nil
 }
 
 // DSN renders the driver connection string: token:<token>@host:port/path?...
@@ -145,7 +146,7 @@ func (b *Backend) Connect(ctx context.Context) (*sql.Conn, error) {
 		if errors.Is(err, core.ErrSQL) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: failed to connect to %s: %w", core.ErrSQLConnection, b.target, err)
+		return nil, fmt.Errorf("%w: failed to connect to %s: %w", core.ErrSQLConnection, b.target, redact(err, b.token))
 	}
 	return conn, nil
 }

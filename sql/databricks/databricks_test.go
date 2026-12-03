@@ -86,8 +86,8 @@ func TestConnectFailureIsConnectionError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err = b.Connect(ctx)
-	if !errors.Is(err, core.ErrSQLConnection) {
-		t.Fatalf("err = %v; want core.ErrSQLConnection", err)
+	if !errors.Is(err, core.ErrSQLConnection) || strings.Contains(err.Error(), "dapiSECRET") {
+		t.Fatalf("err = %v; want core.ErrSQLConnection without the token", err)
 	}
 	if b.HealthCheck(ctx) {
 		t.Fatal("HealthCheck = true against a closed port")
