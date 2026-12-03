@@ -23,6 +23,23 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
 
+  # sql/databricks is its own module (newer Go, Arrow/Thrift dependencies), so
+  # the root module's ./... does not reach it. It builds against this checkout's
+  # root module through its replace directive.
+  test-databricks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sql/databricks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sql/databricks/go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./...
+
   # PR-only gate: fails the check unless VERSION is a valid semver that is
   # strictly greater than the latest released tag. Forces every PR to carry a
   # version bump before it can be merged (requires branch protection to enforce).

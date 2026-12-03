@@ -131,6 +131,13 @@ type Config struct {
 	Protocol       string // "tcp" (default) or "tcps"
 	WalletPath     string // directory holding the wallet, for thin-mode mTLS
 	WalletPassword string
+
+	// Databricks SQL warehouse, served by the separate module
+	// github.com/LYZR-OSS/cloudrift-go/sql/databricks.
+	HTTPPath string // warehouse HTTP path, e.g. /sql/1.0/warehouses/abc123
+	Token    string // personal access token or OAuth access token (from_token)
+	Catalog  string // initial catalog
+	Schema   string // initial schema
 }
 
 // defaultPoolMaxSize is Python's pool_max_size default on every engine.
@@ -151,7 +158,10 @@ func (c Config) poolMaxSize() int {
 // auth_method, **kwargs).
 //
 // provider (case-insensitive) is "postgres"/"postgresql", "redshift",
-// "mysql", "mssql"/"azuresql"/"sqlserver", or "oracle".
+// "mysql", "mssql"/"azuresql"/"sqlserver", or "oracle". Databricks is served
+// by the github.com/LYZR-OSS/cloudrift-go/sql/databricks module, whose
+// databricks.New takes the same auth method and Config.
+//
 // authMethod names the constructor, exactly as in the Python library:
 //
 //	New(ctx, "postgres", "from_credentials", Config{Host: "db", Username: "u", Password: "p", Database: "app"})
@@ -206,6 +216,11 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 		if authMethod == "from_credentials" {
 			return NewOracleFromCredentials(cfg)
 		}
+	case "databricks":
+		// The Databricks driver needs a newer Go and a large dependency tree,
+		// so it ships as its own module rather than through this factory.
+		return nil, fmt.Errorf("%w: databricks is provided by the module github.com/LYZR-OSS/cloudrift-go/sql/databricks; "+
+			"use databricks.New(ctx, %q, cfg)", core.ErrSQL, authMethod)
 	default:
 		return nil, fmt.Errorf("%w: unknown SQL provider %q (choose 'postgres', 'redshift', 'mysql', "+
 			"'mssql'/'azuresql', or 'oracle')", core.ErrSQL, provider)
