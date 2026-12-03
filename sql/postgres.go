@@ -27,6 +27,7 @@ import (
 // Construct with one of:
 //   - NewPostgresFromCredentials — static username/password
 //   - NewPostgresFromURL         — postgresql://user:pass@host:5432/db
+//   - NewPostgresFromIAMAuth     — AWS RDS/Aurora IAM token per connection
 //
 // Redshift is reached through New(ctx, "redshift", ...), which defaults
 // client_encoding to utf8 for from_credentials and from_url.
@@ -62,6 +63,26 @@ func NewPostgresFromCredentials(cfg Config) (*PostgresBackend, error) {
 // ignored, as in Python; pass libpq parameters through cfg.ConnectKwargs.
 func NewPostgresFromURL(cfg Config) (*PostgresBackend, error) {
 	return newPostgresFromURL("postgresql", cfg)
+}
+
+// NewPostgresFromIAMAuth authenticates to AWS RDS/Aurora PostgreSQL with an
+// IAM auth token, minted for every new physical connection and used in place
+// of a password. cfg.Username is the database user granted rds_iam;
+// cfg.Region is required. IAM auth requires TLS, so sslmode defaults to
+// "require" unless cfg.ConnectKwargs sets it. cfg.Pool and the pgx Pool work
+// as with static credentials; each pooled connection mints its own token.
+func NewPostgresFromIAMAuth(ctx context.Context, cfg Config) (*PostgresBackend, error) {
+	return newPostgresIAM(ctx, "postgresql", cfg)
+}
+
+func newPostgresIAM(ctx context.Context, dialect string, cfg Config) (*PostgresBackend, error) {
+	cfg.Port = portOrDefault(cfg.Port, postgresDefaultPort)
+	token, err := rdsIAMToken(ctx, cfg.Host, cfg.Port, cfg.Username, cfg.Region)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnectKwargs = withDefault(cfg.ConnectKwargs, "sslmode", "require")
+	return newPostgres(dialect, cfg, token)
 }
 
 func newPostgresFromURL(dialect string, cfg Config) (*PostgresBackend, error) {

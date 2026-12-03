@@ -19,6 +19,7 @@ import (
 // Construct with one of:
 //   - NewMySQLFromCredentials — static username/password
 //   - NewMySQLFromURL         — mysql://user:pass@host:3306/db
+//   - NewMySQLFromIAMAuth     — AWS RDS/Aurora IAM token per connection
 type MySQLBackend struct {
 	*dbBackend
 	cfg   Config
@@ -53,6 +54,25 @@ func NewMySQLFromURL(cfg Config) (*MySQLBackend, error) {
 	}
 	cfg.Host, cfg.Port, cfg.Username, cfg.Password, cfg.Database = p.Host, p.Port, p.Username, p.Password, p.Database
 	return newMySQL(cfg, nil)
+}
+
+// NewMySQLFromIAMAuth authenticates to AWS RDS/Aurora MySQL with an IAM auth
+// token, minted for every new physical connection and sent as the password.
+// cfg.Username is the database user created WITH AWSAuthenticationPlugin;
+// cfg.Region is required.
+//
+// The token travels through MySQL's cleartext auth plugin, which this
+// enables, so TLS defaults to "skip-verify" (encrypt, do not verify) —
+// mysql-connector likewise refuses cleartext auth without TLS. To verify
+// the server, register the RDS CA bundle with mysql.RegisterTLSConfig and
+// pass its name as cfg.ConnectKwargs["tls"].
+func NewMySQLFromIAMAuth(ctx context.Context, cfg Config) (*MySQLBackend, error) {
+	cfg.Port = portOrDefault(cfg.Port, mysqlDefaultPort)
+	token, err := rdsIAMToken(ctx, cfg.Host, cfg.Port, cfg.Username, cfg.Region)
+	if err != nil {
+		return nil, err
+	}
+	return newMySQL(cfg, token)
 }
 
 func newMySQL(cfg Config, token tokenFunc) (*MySQLBackend, error) {

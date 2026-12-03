@@ -106,6 +106,9 @@ type Config struct {
 	// Python default.
 	PoolMaxSize int
 
+	// AWS RDS/Aurora IAM auth (from_iam_auth).
+	Region string
+
 	// MSSQL.
 	ServerCertificate string // PEM of a self-signed server certificate to pin (from_credentials)
 
@@ -137,6 +140,7 @@ func (c Config) poolMaxSize() int {
 //	New(ctx, "postgres", "from_credentials", Config{Host: "db", Username: "u", Password: "p", Database: "app"})
 //	New(ctx, "postgres", "from_url", Config{URL: "postgresql://u:p@db:5432/app"})
 //	New(ctx, "mysql", "from_url", Config{URL: "mysql://u:p@db:3306/app"})
+//	New(ctx, "postgres", "from_iam_auth", Config{Host: "x.rds.amazonaws.com", Username: "svc", Database: "app", Region: "us-east-1"})
 //	New(ctx, "mssql", "from_credentials", Config{Host: "x.database.windows.net", Database: "app", Username: "u", Password: "p"})
 func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend, error) {
 	switch p := strings.ToLower(provider); p {
@@ -150,6 +154,8 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 			return newRedshiftAware(dialect, cfg)
 		case "from_url":
 			return newPostgresFromURL(dialect, cfg)
+		case "from_iam_auth":
+			return newPostgresIAM(ctx, dialect, cfg)
 		}
 	case "mysql":
 		switch authMethod {
@@ -157,6 +163,8 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 			return NewMySQLFromCredentials(cfg)
 		case "from_url":
 			return NewMySQLFromURL(cfg)
+		case "from_iam_auth":
+			return NewMySQLFromIAMAuth(ctx, cfg)
 		}
 	case "mssql", "azuresql", "sqlserver":
 		switch authMethod {
