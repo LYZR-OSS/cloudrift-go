@@ -112,7 +112,7 @@ jobs:
   # merge is a push). Reads VERSION; if no matching tag exists yet, it tags
   # the commit and cuts a GitHub Release with auto-generated notes.
   release:
-    needs: test
+    needs: [test, test-databricks]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
