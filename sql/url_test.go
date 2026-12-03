@@ -78,6 +78,9 @@ func TestBuildURL(t *testing.T) {
 		{"postgresql", URLParts{Host: "h"}, "postgresql://h"},
 		{"postgresql", URLParts{Host: "h", Username: "u", Database: "app"}, "postgresql://u@h/app"},
 		{"postgresql", URLParts{Host: "h", Username: "ü~-._", Password: "ẞ"}, "postgresql://%C3%BC~-._:%E1%BA%9E@h"},
+		// IPv6 literals are bracketed, with or without a port.
+		{"postgresql", URLParts{"::1", 5432, "u", "p", "db"}, "postgresql://u:p@[::1]:5432/db"},
+		{"mysql", URLParts{Host: "fe80::1"}, "mysql://[fe80::1]"},
 	}
 	for _, tc := range cases {
 		if got := BuildURL(tc.scheme, tc.parts); got != tc.want {
@@ -87,9 +90,14 @@ func TestBuildURL(t *testing.T) {
 }
 
 func TestURLRoundTrip(t *testing.T) {
-	in := URLParts{"db.internal", 5432, "app user", "p@ss:w/rd%", "my db"}
-	got, err := ParseURL(BuildURL("postgresql", in), 0)
-	if err != nil || got != in {
-		t.Fatalf("round trip = %+v, %v; want %+v", got, err, in)
+	for _, in := range []URLParts{
+		{"db.internal", 5432, "app user", "p@ss:w/rd%", "my db"},
+		{"::1", 5432, "u", "p", "db"},
+		{"2001:db8::7", 3306, "u", "", ""},
+	} {
+		got, err := ParseURL(BuildURL("postgresql", in), 0)
+		if err != nil || got != in {
+			t.Fatalf("round trip = %+v, %v; want %+v", got, err, in)
+		}
 	}
 }

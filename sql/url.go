@@ -101,7 +101,12 @@ func BuildURL(scheme string, p URLParts) string {
 		}
 		b.WriteString("@")
 	}
-	b.WriteString(p.Host)
+	if strings.Contains(p.Host, ":") {
+		// An IPv6 literal: ParseURL strips the brackets, so put them back.
+		b.WriteString("[" + p.Host + "]")
+	} else {
+		b.WriteString(p.Host)
+	}
 	if p.Port != 0 {
 		b.WriteString(":")
 		b.WriteString(strconv.Itoa(p.Port))
