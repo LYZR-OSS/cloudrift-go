@@ -94,6 +94,32 @@ func TestMSSQLLoginTimeout(t *testing.T) {
 	}
 }
 
+func TestMSSQLBackendDialTimeout(t *testing.T) {
+	// The backend's connector gets the login timeout as its dial timeout.
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want time.Duration
+	}{
+		{"default", Config{Host: "h"}, 30 * time.Second},
+		{"ConnectTimeout", Config{Host: "h", ConnectTimeout: 45 * time.Second}, 45 * time.Second},
+		{"Connection Timeout kwarg", Config{Host: "h", ConnectKwargs: map[string]string{"Connection Timeout": "40"}}, 40 * time.Second},
+		{"explicit dial timeout wins", Config{Host: "h", ConnectTimeout: 45 * time.Second,
+			ConnectKwargs: map[string]string{"Dial Timeout": "7"}}, 7 * time.Second},
+		{"no login deadline keeps the driver default", Config{Host: "h",
+			ConnectKwargs: map[string]string{"Connection Timeout": "0"}}, 15 * time.Second},
+	} {
+		b, err := NewMSSQLFromCredentials(tc.cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		closeBackend(t, b)
+		if b.dsn.DialTimeout != tc.want {
+			t.Errorf("%s: DialTimeout = %v; want %v", tc.name, b.dsn.DialTimeout, tc.want)
+		}
+	}
+}
+
 func TestMSSQLLoginTimeoutCoversDial(t *testing.T) {
 	// The driver's 15s dial default must not cut the 30s login timeout short.
 	var dsn msdsn.Config
