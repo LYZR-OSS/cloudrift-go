@@ -27,7 +27,7 @@ Cloud-agnostic abstraction for **storage**, **messaging**, **document databases*
 go get github.com/LYZR-OSS/cloudrift-go
 ```
 
-Go 1.23+. Import only the categories you use — Go links only what you import, so a service using just the cache never pulls AWS/Azure SDK code into its binary.
+Go 1.26+. Import only the categories you use — Go links only what you import, so a service using just the cache never pulls AWS/Azure SDK code into its binary.
 
 ---
 
