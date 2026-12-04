@@ -23,6 +23,8 @@ func TestHierarchy(t *testing.T) {
 		{"secret/permission", ErrSecretPermission, ErrSecret},
 		{"pubsub/topic-not-found", ErrTopicNotFound, ErrPubSub},
 		{"pubsub/publish", ErrPublish, ErrPubSub},
+		{"sql/connection", ErrSQLConnection, ErrSQL},
+		{"sql/auth", ErrSQLAuth, ErrSQL},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
