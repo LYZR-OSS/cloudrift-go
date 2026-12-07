@@ -8,6 +8,7 @@ import (
 	"net/mail"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LYZR-OSS/cloudrift-go/core"
 )
@@ -84,6 +85,19 @@ func fakeSMTPServer(t *testing.T) (host string, port int, got <-chan smtpCapture
 	return addr.IP.String(), addr.Port, ch
 }
 
+// awaitSMTP waits for the fake server's capture, failing the test instead of
+// hanging when the server goroutine exits early.
+func awaitSMTP(t *testing.T, got <-chan smtpCapture) smtpCapture {
+	t.Helper()
+	select {
+	case c := <-got:
+		return c
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fake SMTP server recorded no complete session")
+		return smtpCapture{}
+	}
+}
+
 func TestSMTPSenderForms(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -122,7 +136,7 @@ func TestSMTPSenderForms(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Send: %v", err)
 			}
-			c := <-got
+			c := awaitSMTP(t, got)
 
 			// The envelope carries only the bare address.
 			if c.mailFrom != tt.wantMail {
@@ -164,7 +178,7 @@ func TestSMTPMessageFromOverridesDefault(t *testing.T) {
 		To: []string{"bob@example.com"}, Subject: "s", BodyHTML: "<b>x</b>"}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	if c := <-got; c.mailFrom != "<billing@acme.com>" {
+	if c := awaitSMTP(t, got); c.mailFrom != "<billing@acme.com>" {
 		t.Fatalf("MAIL FROM:%s; want <billing@acme.com>", c.mailFrom)
 	}
 }
