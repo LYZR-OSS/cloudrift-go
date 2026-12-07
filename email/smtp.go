@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"net/textproto"
 	"strings"
@@ -78,9 +79,16 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	if err != nil {
 		return "", err
 	}
+	// The sender may carry a display name ("Ops <ops@example.com>"). The
+	// envelope (MAIL FROM) takes only the bare address; the From header takes
+	// the full form.
+	from, err := mail.ParseAddress(sender)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid sender %q: %w", core.ErrEmail, sender, err)
+	}
 
-	messageID := newMessageID(sender)
-	raw, err := buildMIME(sender, msg, messageID)
+	messageID := newMessageID(from.Address)
+	raw, err := buildMIME(fromHeader(from), msg, messageID)
 	if err != nil {
 		return "", fmt.Errorf("%w: building MIME message: %w", core.ErrEmailSend, err)
 	}
@@ -91,7 +99,7 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	recipients = append(recipients, msg.Cc...)
 	recipients = append(recipients, msg.Bcc...)
 
-	if err := b.deliver(ctx, sender, recipients, raw); err != nil {
+	if err := b.deliver(ctx, from.Address, recipients, raw); err != nil {
 		return "", err
 	}
 	return messageID, nil
@@ -185,13 +193,22 @@ func (b *SMTPBackend) HealthCheck(ctx context.Context) bool {
 // long-lived sockets.
 func (b *SMTPBackend) Close(ctx context.Context) error { return nil }
 
-// newMessageID generates an RFC 5322 Message-ID using the sender's domain (or
-// "localhost" when it cannot be derived).
-func newMessageID(sender string) string {
+// fromHeader renders the From header value: the bare address when the sender
+// has no display name, otherwise "Name <address>" with the name quoted or
+// RFC 2047-encoded by net/mail, so a non-ASCII name stays 7-bit clean.
+func fromHeader(from *mail.Address) string {
+	if from.Name == "" {
+		return from.Address
+	}
+	return from.String()
+}
+
+// newMessageID generates an RFC 5322 Message-ID using the domain of the bare
+// sender address (or "localhost" when it cannot be derived).
+func newMessageID(address string) string {
 	domain := "localhost"
-	if i := strings.LastIndex(sender, "@"); i >= 0 && i < len(sender)-1 {
-		domain = sender[i+1:]
-		domain = strings.Trim(domain, "<> ")
+	if i := strings.LastIndex(address, "@"); i >= 0 && i < len(address)-1 {
+		domain = address[i+1:]
 	}
 	var rnd [16]byte
 	_, _ = rand.Read(rnd[:])
