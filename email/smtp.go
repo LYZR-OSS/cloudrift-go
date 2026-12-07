@@ -99,7 +99,7 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	recipients = append(recipients, msg.Cc...)
 	recipients = append(recipients, msg.Bcc...)
 
-	if err := b.deliver(ctx, from.Address, recipients, raw); err != nil {
+	if err := b.deliver(ctx, addrSpec(from), recipients, raw); err != nil {
 		return "", err
 	}
 	return messageID, nil
@@ -198,9 +198,17 @@ func (b *SMTPBackend) Close(ctx context.Context) error { return nil }
 // RFC 2047-encoded by net/mail, so a non-ASCII name stays 7-bit clean.
 func fromHeader(from *mail.Address) string {
 	if from.Name == "" {
-		return from.Address
+		return addrSpec(from)
 	}
 	return from.String()
+}
+
+// addrSpec returns the sender's bare address as it must be written on the
+// wire. mail.Address.Address holds the local part unquoted ("john doe" for
+// "\"john doe\"@acme.com"); net/mail's String re-quotes it where needed.
+func addrSpec(a *mail.Address) string {
+	s := (&mail.Address{Address: a.Address}).String()
+	return strings.TrimSuffix(strings.TrimPrefix(s, "<"), ">")
 }
 
 // newMessageID generates an RFC 5322 Message-ID using the domain of the bare

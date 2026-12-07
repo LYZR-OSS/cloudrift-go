@@ -90,15 +90,24 @@ func TestSMTPSenderForms(t *testing.T) {
 		sender   string
 		wantFrom mail.Address // the From header, decoded
 		wantRaw  string       // the From header as written, 7-bit
+		wantMail string       // the MAIL FROM argument
 	}{
 		{"bare address", "alerts@acme.com",
-			mail.Address{Address: "alerts@acme.com"}, "alerts@acme.com"},
+			mail.Address{Address: "alerts@acme.com"}, "alerts@acme.com", "<alerts@acme.com>"},
 		{"display name", "opencontroller <alerts@acme.com>",
-			mail.Address{Name: "opencontroller", Address: "alerts@acme.com"}, `"opencontroller" <alerts@acme.com>`},
+			mail.Address{Name: "opencontroller", Address: "alerts@acme.com"}, `"opencontroller" <alerts@acme.com>`, "<alerts@acme.com>"},
 		{"quoted name with a comma", `"Ops, Team" <ops@acme.com>`,
-			mail.Address{Name: "Ops, Team", Address: "ops@acme.com"}, `"Ops, Team" <ops@acme.com>`},
+			mail.Address{Name: "Ops, Team", Address: "ops@acme.com"}, `"Ops, Team" <ops@acme.com>`, "<ops@acme.com>"},
 		{"non-ASCII name", "Zoë Ops <ops@acme.com>",
-			mail.Address{Name: "Zoë Ops", Address: "ops@acme.com"}, "=?utf-8?q?Zo=C3=AB_Ops?= <ops@acme.com>"},
+			mail.Address{Name: "Zoë Ops", Address: "ops@acme.com"}, "=?utf-8?q?Zo=C3=AB_Ops?= <ops@acme.com>", "<ops@acme.com>"},
+		// A quoted local part keeps its quotes on the wire.
+		{"quoted local part", `"john doe"@acme.com`,
+			mail.Address{Address: "john doe@acme.com"}, `"john doe"@acme.com`, `<"john doe"@acme.com>`},
+		{"quoted local part with a name", `Ops <"john doe"@acme.com>`,
+			mail.Address{Name: "Ops", Address: "john doe@acme.com"}, `"Ops" <"john doe"@acme.com>`, `<"john doe"@acme.com>`},
+		// Needlessly quoted local parts are written plainly.
+		{"needless quotes", `"a.b"@acme.com`,
+			mail.Address{Address: "a.b@acme.com"}, "a.b@acme.com", "<a.b@acme.com>"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -116,8 +125,8 @@ func TestSMTPSenderForms(t *testing.T) {
 			c := <-got
 
 			// The envelope carries only the bare address.
-			if want := "<" + tt.wantFrom.Address + ">"; c.mailFrom != want {
-				t.Errorf("MAIL FROM:%s; want %s", c.mailFrom, want)
+			if c.mailFrom != tt.wantMail {
+				t.Errorf("MAIL FROM:%s; want %s", c.mailFrom, tt.wantMail)
 			}
 			if strings.Join(c.rcptTo, ",") != "<bob@example.com>,<audit@example.com>" {
 				t.Errorf("RCPT TO = %v", c.rcptTo)
