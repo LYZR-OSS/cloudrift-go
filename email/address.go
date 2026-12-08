@@ -1,6 +1,7 @@
 package email
 
 import (
+	"mime"
 	"net/mail"
 	"strings"
 )
@@ -18,10 +19,11 @@ type address struct {
 //
 // An address net/mail rejects is returned unchanged when it has no angle
 // bracket or line break: relays commonly accept a local user ("root") or
-// "first..last@acme.com". One with "<" or ">" is an error, since it was meant
-// as "Name <address>" and never produced a valid envelope. So is one with a
-// control character (see hasControl): a CR or LF could otherwise start a new
-// header or SMTP command.
+// "first..last@acme.com". Its header form is encoded (see unparsedHeader).
+// One with "<" or ">" is an error, since it was meant as "Name <address>"
+// and never produced a valid envelope. So is one with a control character
+// (see hasControl): a CR or LF could otherwise start a new header or SMTP
+// command.
 func parseAddress(s string) (address, error) {
 	a, err := mail.ParseAddress(s)
 	if err == nil {
@@ -30,7 +32,15 @@ func parseAddress(s string) (address, error) {
 	if strings.ContainsAny(s, "<>") || hasControl(s) {
 		return address{}, err
 	}
-	return address{spec: s, header: s, bare: s}, nil
+	return address{spec: s, header: unparsedHeader(s), bare: s}, nil
+}
+
+// unparsedHeader renders an address that does not parse for a header. Only
+// a parsed address may carry raw UTF-8 (RFC 6532); anything else is RFC
+// 2047-encoded whole when it has non-ASCII or a control character, as
+// before 1.4.2, so the header stays 7-bit and on one line.
+func unparsedHeader(s string) string {
+	return mime.QEncoding.Encode("UTF-8", s)
 }
 
 // hasControl reports whether s has a control character (C0 or DEL) other
@@ -58,14 +68,15 @@ func addrSpec(a *mail.Address) string {
 }
 
 // addressHeader renders a list of addresses for a To, Cc or Reply-To header.
-// An entry that does not parse is written as given.
+// Each entry is rendered on its own, so one that does not parse cannot
+// take the others into its encoded-word.
 func addressHeader(addrs []string) string {
 	out := make([]string, len(addrs))
 	for i, s := range addrs {
 		if a, err := parseAddress(s); err == nil {
 			out[i] = a.header
 		} else {
-			out[i] = s
+			out[i] = unparsedHeader(s)
 		}
 	}
 	return strings.Join(out, ", ")

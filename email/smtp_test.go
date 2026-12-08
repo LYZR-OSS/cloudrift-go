@@ -189,11 +189,14 @@ func TestSMTPMessageFromOverridesDefault(t *testing.T) {
 
 // A sender net/mail cannot parse but with no angle bracket goes out unchanged,
 // as before 1.4.1: local relays accept local users and loose local parts.
+// The From header stays 7-bit: a non-ASCII one is RFC 2047-encoded whole.
 func TestSMTPUnparsedSenderPassesThrough(t *testing.T) {
-	for sender, domain := range map[string]string{
-		"root":                 "localhost",
-		"first..last@acme.com": "acme.com",
+	for _, tt := range []struct{ sender, wantFrom, domain string }{
+		{"root", "root", "localhost"},
+		{"first..last@acme.com", "first..last@acme.com", "acme.com"},
+		{"Zoë", "=?UTF-8?q?Zo=C3=AB?=", "localhost"},
 	} {
+		sender, domain := tt.sender, tt.domain
 		t.Run(sender, func(t *testing.T) {
 			host, port, got := fakeSMTPServer(t)
 			b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: sender})
@@ -213,8 +216,8 @@ func TestSMTPUnparsedSenderPassesThrough(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parsing the sent message: %v", err)
 			}
-			if raw := m.Header.Get("From"); raw != sender {
-				t.Errorf("From header = %q; want %q", raw, sender)
+			if raw := m.Header.Get("From"); raw != tt.wantFrom {
+				t.Errorf("From header = %q; want %q", raw, tt.wantFrom)
 			}
 			if !strings.HasSuffix(id, "@"+domain+">") {
 				t.Errorf("Message-ID = %q; want @%s", id, domain)

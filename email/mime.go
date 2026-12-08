@@ -176,12 +176,12 @@ func writeHeader(buf *bytes.Buffer, key, value string) {
 }
 
 // writeAddressHeader writes an address header (From, To, Cc, Reply-To).
-// parseAddress already RFC 2047-encodes display names, so the value is
-// written as is: an address with a UTF-8 local part or domain goes out as
-// RFC 6532 UTF-8, which SMTPUTF8 servers accept, instead of inside an
-// encoded-word, where no client can read it. A value with a control
-// character falls back to writeHeader's encoding, so a CR or LF can never
-// start a new header.
+// parseAddress and addressHeader already RFC 2047-encode display names and
+// unparsed entries, so the value is written as is: a parsed address with a
+// UTF-8 local part or domain goes out as RFC 6532 UTF-8, which SMTPUTF8
+// servers accept, instead of inside an encoded-word, where no client can
+// read it. A value with a control character falls back to writeHeader's
+// encoding, so a CR or LF can never start a new header.
 func writeAddressHeader(buf *bytes.Buffer, key, value string) {
 	if hasControl(value) {
 		writeHeader(buf, key, value)

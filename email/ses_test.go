@@ -99,3 +99,41 @@ func TestSESInvalidSender(t *testing.T) {
 	default:
 	}
 }
+
+// On SES's raw MIME path To, Cc and Reply-To are not checked, so an entry
+// that does not parse reaches the headers. It must be RFC 2047-encoded on
+// its own: raw UTF-8 would need SMTPUTF8, a CR or LF could start a header,
+// and the entries that do parse must stay readable.
+func TestSESRawAddressHeadersStay7Bit(t *testing.T) {
+	b, got := fakeSES(t)
+	if _, err := b.Send(context.Background(), EmailMessage{From: "ops@acme.com",
+		To:      []string{"Zoë, Team <team@example.com>", "bob@example.com"},
+		Cc:      []string{"Zoë"},
+		ReplyTo: []string{"Zoë, Help <help@acme.com>", "Help Desk <help@acme.com>", "ok@x.com\r\nBcc: e@x"},
+		Subject: "s", BodyText: "x",
+		Attachments: []Attachment{{Filename: "a.txt", Content: []byte("a")}}}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	req := <-got
+	if req.Content.Raw == nil {
+		t.Fatal("no raw MIME message was sent")
+	}
+	m, err := mail.ReadMessage(strings.NewReader(string(req.Content.Raw.Data)))
+	if err != nil {
+		t.Fatalf("parsing the raw message: %v", err)
+	}
+	for _, h := range []struct{ key, raw string }{
+		{"To", "=?UTF-8?q?Zo=C3=AB,_Team_<team@example.com>?=, bob@example.com"},
+		{"Cc", "=?UTF-8?q?Zo=C3=AB?="},
+		// Unencoded, "Zoë, Help <help@acme.com>" reads as two addresses.
+		{"Reply-To", "=?UTF-8?q?Zo=C3=AB,_Help_<help@acme.com>?=, " +
+			`"Help Desk" <help@acme.com>, =?UTF-8?q?ok@x.com=0D=0ABcc:_e@x?=`},
+	} {
+		if got := m.Header.Get(h.key); got != h.raw {
+			t.Errorf("%s header = %q; want %q", h.key, got, h.raw)
+		}
+	}
+	if m.Header.Get("Bcc") != "" {
+		t.Errorf("a CR/LF in Reply-To started a Bcc header: %q", m.Header.Get("Bcc"))
+	}
+}
