@@ -233,7 +233,8 @@ func TestSMTPInvalidSender(t *testing.T) {
 	// never produced a valid MAIL FROM, or a line break, which must never
 	// reach the envelope or the headers.
 	for _, sender := range []string{"ops <ops@acme.com", "Ops: Alerts <a@acme.com>", "Ops <root>",
-		"ops@acme.com>", "root\r\nBcc: evil@example.com", "a@acme.com\r\nX-Inj: 1", "a@acme.com\n"} {
+		"ops@acme.com>", "root\r\nBcc: evil@example.com", "a@acme.com\r\nX-Inj: 1", "a@acme.com\n",
+		"ops@acme.com\x00", "ops@acme.com\x7f"} {
 		_, err := b.Send(context.Background(), EmailMessage{From: sender,
 			To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
 		if !errors.Is(err, core.ErrEmail) || errors.Is(err, core.ErrEmailSend) {
@@ -318,6 +319,7 @@ func TestSMTPInvalidRecipient(t *testing.T) {
 		{To: []string{"bob@example.com"}, Bcc: []string{"Audit <audit>"}},
 		{To: []string{"bob@example.com>"}},
 		{To: []string{"bob@example.com\r\nBcc: evil@example.com"}},
+		{To: []string{"bob@example.com"}, Bcc: []string{"audit@example.com\x00"}},
 	} {
 		msg.Subject, msg.BodyText = "s", "x"
 		_, err := b.Send(context.Background(), msg)

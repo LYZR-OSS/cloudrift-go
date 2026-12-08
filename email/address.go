@@ -19,17 +19,25 @@ type address struct {
 // An address net/mail rejects is returned unchanged when it has no angle
 // bracket or line break: relays commonly accept a local user ("root") or
 // "first..last@acme.com". One with "<" or ">" is an error, since it was meant
-// as "Name <address>" and never produced a valid envelope. So is one with a CR
-// or LF, which could otherwise start a new header or SMTP command.
+// as "Name <address>" and never produced a valid envelope. So is one with a
+// control character (see hasControl): a CR or LF could otherwise start a new
+// header or SMTP command.
 func parseAddress(s string) (address, error) {
 	a, err := mail.ParseAddress(s)
 	if err == nil {
 		return address{spec: addrSpec(a), header: headerForm(a), bare: a.Address}, nil
 	}
-	if strings.ContainsAny(s, "<>\r\n") {
+	if strings.ContainsAny(s, "<>") || hasControl(s) {
 		return address{}, err
 	}
 	return address{spec: s, header: s, bare: s}, nil
+}
+
+// hasControl reports whether s has a control character (C0 or DEL) other
+// than tab, which is legal whitespace in a header. parseAddress rejects such
+// an address, and writeAddressHeader encodes such a value.
+func hasControl(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return (r < ' ' && r != '\t') || r == 0x7f }) >= 0
 }
 
 // headerForm renders an address for a header: the bare address when it has

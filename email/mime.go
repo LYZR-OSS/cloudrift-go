@@ -8,7 +8,6 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/textproto"
-	"strings"
 )
 
 // buildMIME builds a raw RFC 5322 MIME message.
@@ -184,7 +183,7 @@ func writeHeader(buf *bytes.Buffer, key, value string) {
 // character falls back to writeHeader's encoding, so a CR or LF can never
 // start a new header.
 func writeAddressHeader(buf *bytes.Buffer, key, value string) {
-	if strings.IndexFunc(value, func(r rune) bool { return (r < ' ' && r != '\t') || r == 0x7f }) >= 0 {
+	if hasControl(value) {
 		writeHeader(buf, key, value)
 		return
 	}
