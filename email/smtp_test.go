@@ -475,6 +475,52 @@ func TestSMTPSendEndsWhenTheServerStalls(t *testing.T) {
 	}
 }
 
+// noDeadlineConn is a connection without deadline support, as some tunnels'
+// are: setting a deadline fails and changes nothing.
+type noDeadlineConn struct{ net.Conn }
+
+var errNoDeadlines = errors.New("deadlines not supported")
+
+func (noDeadlineConn) SetDeadline(time.Time) error      { return errNoDeadlines }
+func (noDeadlineConn) SetReadDeadline(time.Time) error  { return errNoDeadlines }
+func (noDeadlineConn) SetWriteDeadline(time.Time) error { return errNoDeadlines }
+
+func TestSMTPSendEndsOverAConnectionWithoutDeadlines(t *testing.T) {
+	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
+		t.Run(mode, func(t *testing.T) {
+			b, stalled := stallingSMTP(t, mode, "MAIL")
+			b.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				var d net.Dialer
+				conn, err := d.DialContext(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return noDeadlineConn{conn}, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := b.Send(ctx, EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, core.ErrEmailSend) || !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("err = %v; want core.ErrEmailSend naming the deadline", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("Send outlived its context's deadline by seconds")
+			}
+			select {
+			case <-stalled:
+			default:
+				t.Error("the session ended before the server stalled")
+			}
+		})
+	}
+}
+
 // A server that has accepted the message has it; a QUIT that then fails
 // must not make the caller retry and deliver it twice.
 func TestSMTPSendIsDoneOnceTheServerAcceptsTheMessage(t *testing.T) {

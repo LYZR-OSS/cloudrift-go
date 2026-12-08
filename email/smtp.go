@@ -13,7 +13,6 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"strings"
-	"time"
 
 	"github.com/LYZR-OSS/cloudrift-go/core"
 )
@@ -180,11 +179,13 @@ func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release fu
 	if conn == nil {
 		return nil, nil, errors.New("DialContext returned no connection and no error")
 	}
-	// The deadline goes on the TCP connection itself, which stops a TLS
-	// connection over it too; conn is replaced by the TLS one below, so the
-	// callback, on another goroutine, must not read it.
+	// Closing, not a deadline, ends the session: every net.Conn must unblock
+	// its Read and Write on Close, while a caller's DialContext may return
+	// one without deadline support. Closing the dialed connection itself
+	// stops a TLS connection over it too; conn is replaced by the TLS one
+	// below, so the callback, on another goroutine, must not read it.
 	raw := conn
-	stop := context.AfterFunc(ctx, func() { _ = raw.SetDeadline(time.Unix(1, 0)) })
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	release = func() { stop() }
 	fail := func(err error) (*smtp.Client, func(), error) {
 		stop()
