@@ -8,7 +8,6 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/textproto"
-	"strings"
 )
 
 // buildMIME builds a raw RFC 5322 MIME message.
@@ -27,13 +26,13 @@ func buildMIME(sender string, msg EmailMessage, messageID string) ([]byte, error
 
 	writeHeader(&buf, "From", sender)
 	if len(msg.To) > 0 {
-		writeHeader(&buf, "To", strings.Join(msg.To, ", "))
+		writeHeader(&buf, "To", addressHeader(msg.To))
 	}
 	if len(msg.Cc) > 0 {
-		writeHeader(&buf, "Cc", strings.Join(msg.Cc, ", "))
+		writeHeader(&buf, "Cc", addressHeader(msg.Cc))
 	}
 	if len(msg.ReplyTo) > 0 {
-		writeHeader(&buf, "Reply-To", strings.Join(msg.ReplyTo, ", "))
+		writeHeader(&buf, "Reply-To", addressHeader(msg.ReplyTo))
 	}
 	writeHeader(&buf, "Subject", msg.Subject)
 	if messageID != "" {

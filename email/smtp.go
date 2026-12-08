@@ -80,10 +80,21 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	}
 	// The sender may carry a display name ("Ops <ops@example.com>"). The
 	// envelope (MAIL FROM) takes only the bare address; the From header takes
-	// the full form.
+	// the full form. Recipients are handled the same way.
 	from, err := parseAddress(sender)
 	if err != nil {
 		return "", fmt.Errorf("%w: invalid sender %q: %w", core.ErrEmail, sender, err)
+	}
+	// Bcc recipients go in the envelope, never in the headers.
+	recipients := make([]string, 0, len(msg.To)+len(msg.Cc)+len(msg.Bcc))
+	for _, list := range [][]string{msg.To, msg.Cc, msg.Bcc} {
+		for _, r := range list {
+			rcpt, err := parseAddress(r)
+			if err != nil {
+				return "", fmt.Errorf("%w: invalid recipient %q: %w", core.ErrEmail, r, err)
+			}
+			recipients = append(recipients, rcpt.spec)
+		}
 	}
 
 	messageID := newMessageID(from.bare)
@@ -91,12 +102,6 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	if err != nil {
 		return "", fmt.Errorf("%w: building MIME message: %w", core.ErrEmailSend, err)
 	}
-
-	// Bcc recipients go in the envelope, never in the headers.
-	recipients := make([]string, 0, len(msg.To)+len(msg.Cc)+len(msg.Bcc))
-	recipients = append(recipients, msg.To...)
-	recipients = append(recipients, msg.Cc...)
-	recipients = append(recipients, msg.Bcc...)
 
 	if err := b.deliver(ctx, from.spec, recipients, raw); err != nil {
 		return "", err

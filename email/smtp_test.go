@@ -252,3 +252,68 @@ func TestNewMessageID(t *testing.T) {
 		t.Error("Message-IDs should be unique")
 	}
 }
+
+func TestSMTPRecipientsWithDisplayNames(t *testing.T) {
+	host, port, got := fakeSMTPServer(t)
+	b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: "ops@acme.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(context.Background(), EmailMessage{
+		To:      []string{"Bob <bob@example.com>", "carol@example.com"},
+		Cc:      []string{"Zoë <zoe@example.com>"},
+		Bcc:     []string{"Audit <audit@example.com>", "root"},
+		ReplyTo: []string{"Help, Desk <help@acme.com>", `"Help, Desk" <help@acme.com>`},
+		Subject: "s", BodyText: "x"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	c := awaitSMTP(t, got)
+
+	// The envelope carries only bare addresses; an unparsed one goes as given.
+	want := "<bob@example.com>,<carol@example.com>,<zoe@example.com>,<audit@example.com>,<root>"
+	if strings.Join(c.rcptTo, ",") != want {
+		t.Errorf("RCPT TO = %v; want %s", c.rcptTo, want)
+	}
+
+	m, err := mail.ReadMessage(strings.NewReader(c.data))
+	if err != nil {
+		t.Fatalf("parsing the sent message: %v", err)
+	}
+	for _, h := range []struct{ key, raw string }{
+		{"To", `"Bob" <bob@example.com>, carol@example.com`},
+		// The name is encoded on its own; the address stays readable.
+		{"Cc", "=?utf-8?q?Zo=C3=AB?= <zoe@example.com>"},
+		// Unparsed entries are written as given.
+		{"Reply-To", `Help, Desk <help@acme.com>, "Help, Desk" <help@acme.com>`},
+	} {
+		if got := m.Header.Get(h.key); got != h.raw {
+			t.Errorf("%s header = %q; want %q", h.key, got, h.raw)
+		}
+	}
+	cc, err := m.Header.AddressList("Cc")
+	if err != nil || len(cc) != 1 || cc[0].Name != "Zoë" {
+		t.Errorf("Cc = %v, %v; want Zoë <zoe@example.com>", cc, err)
+	}
+	if m.Header.Get("Bcc") != "" {
+		t.Error("Bcc leaked into the headers")
+	}
+}
+
+func TestSMTPInvalidRecipient(t *testing.T) {
+	// Rejected before any connection: port 1 is never dialled.
+	b, err := NewSMTP(Config{Mode: "plaintext", Host: "127.0.0.1", Port: 1, DefaultFrom: "ops@acme.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []EmailMessage{
+		{To: []string{"bob <bob@example.com"}},
+		{To: []string{"bob@example.com"}, Cc: []string{"Ops: Team <ops@acme.com>"}},
+		{To: []string{"bob@example.com"}, Bcc: []string{"Audit <audit>"}},
+	} {
+		msg.Subject, msg.BodyText = "s", "x"
+		_, err := b.Send(context.Background(), msg)
+		if !errors.Is(err, core.ErrEmail) || errors.Is(err, core.ErrEmailSend) {
+			t.Errorf("%v: err = %v; want core.ErrEmail", msg, err)
+		}
+	}
+}

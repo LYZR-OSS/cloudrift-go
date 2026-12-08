@@ -47,3 +47,17 @@ func addrSpec(a *mail.Address) string {
 	s := (&mail.Address{Address: a.Address}).String()
 	return strings.TrimSuffix(strings.TrimPrefix(s, "<"), ">")
 }
+
+// addressHeader renders a list of addresses for a To, Cc or Reply-To header.
+// An entry that does not parse is written as given.
+func addressHeader(addrs []string) string {
+	out := make([]string, len(addrs))
+	for i, s := range addrs {
+		if a, err := parseAddress(s); err == nil {
+			out[i] = a.header
+		} else {
+			out[i] = s
+		}
+	}
+	return strings.Join(out, ", ")
+}
