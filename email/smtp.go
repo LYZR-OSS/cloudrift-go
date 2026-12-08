@@ -126,7 +126,7 @@ func (b *SMTPBackend) SendBatch(ctx context.Context, msgs []EmailMessage) ([]str
 func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []string, raw []byte) error {
 	client, release, err := b.dial(ctx)
 	if err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	defer release()
 	defer client.Close()
@@ -134,26 +134,26 @@ func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []s
 	if b.username != "" {
 		auth := smtp.PlainAuth("", b.username, b.password, b.host)
 		if err := client.Auth(auth); err != nil {
-			return mapSMTPErr(err)
+			return sessionErr(ctx, err)
 		}
 	}
 	if err := client.Mail(sender); err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	for _, rcpt := range recipients {
 		if err := client.Rcpt(rcpt); err != nil {
-			return mapSMTPErr(err)
+			return sessionErr(ctx, err)
 		}
 	}
 	w, err := client.Data()
 	if err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	if _, err := w.Write(raw); err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	if err := w.Close(); err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	return client.Quit()
 }
@@ -251,6 +251,18 @@ func newMessageID(address string) string {
 	var rnd [16]byte
 	_, _ = rand.Read(rnd[:])
 	return fmt.Sprintf("<%s@%s>", hex.EncodeToString(rnd[:]), domain)
+}
+
+// sessionErr maps an error from an SMTP session. Once ctx has ended, the
+// error is taken to come from it, and names its cause.
+func sessionErr(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return mapSMTPErr(err)
+	}
+	if cause := context.Cause(ctx); !errors.Is(err, cause) {
+		return fmt.Errorf("%w: %w: %w", core.ErrEmailSend, err, cause)
+	}
+	return fmt.Errorf("%w: %w", core.ErrEmailSend, err)
 }
 
 func mapSMTPErr(err error) error {

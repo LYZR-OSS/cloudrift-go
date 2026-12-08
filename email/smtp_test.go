@@ -313,8 +313,8 @@ func TestSMTPSessionEndsWithItsContext(t *testing.T) {
 		}()
 		select {
 		case err := <-done:
-			if !errors.Is(err, core.ErrEmailSend) {
-				t.Errorf("%s: err = %v; want core.ErrEmailSend", mode, err)
+			if !errors.Is(err, core.ErrEmailSend) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s: err = %v; want core.ErrEmailSend naming the deadline", mode, err)
 			}
 		case <-time.After(3 * time.Second):
 			t.Errorf("%s: Send outlived its context's deadline by seconds", mode)
@@ -459,8 +459,8 @@ func TestSMTPSendEndsWhenTheServerStalls(t *testing.T) {
 				}()
 				select {
 				case err := <-done:
-					if !errors.Is(err, core.ErrEmailSend) {
-						t.Errorf("err = %v; want core.ErrEmailSend", err)
+					if !errors.Is(err, core.ErrEmailSend) || !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("err = %v; want core.ErrEmailSend naming the deadline", err)
 					}
 				case <-time.After(3 * time.Second):
 					t.Fatal("Send outlived its context's deadline by seconds")
