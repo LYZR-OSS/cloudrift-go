@@ -59,6 +59,11 @@ func (b *SESBackend) Send(ctx context.Context, msg EmailMessage) (string, error)
 	if err != nil {
 		return "", err
 	}
+	// SES wants a display name 7-bit clean: net/mail RFC 2047-encodes it.
+	from, err := parseAddress(sender)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid sender %q: %w", core.ErrEmail, sender, err)
+	}
 
 	dest := &sesv2types.Destination{
 		ToAddresses:  msg.To,
@@ -68,7 +73,7 @@ func (b *SESBackend) Send(ctx context.Context, msg EmailMessage) (string, error)
 
 	var content *sesv2types.EmailContent
 	if len(msg.Attachments) > 0 || len(msg.Headers) > 0 {
-		raw, err := buildMIME(sender, msg, "")
+		raw, err := buildMIME(from.header, msg, "")
 		if err != nil {
 			return "", fmt.Errorf("%w: building MIME message: %w", core.ErrEmailSend, err)
 		}
@@ -92,7 +97,7 @@ func (b *SESBackend) Send(ctx context.Context, msg EmailMessage) (string, error)
 	}
 
 	resp, err := b.client.SendEmail(ctx, &sesv2.SendEmailInput{
-		FromEmailAddress: aws.String(sender),
+		FromEmailAddress: aws.String(from.header),
 		Destination:      dest,
 		Content:          content,
 		ReplyToAddresses: msg.ReplyTo,
