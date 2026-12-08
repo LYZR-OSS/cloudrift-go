@@ -397,6 +397,8 @@ err = em.Close(ctx)
 
 > **Default sender.** Each backend takes a `DefaultFrom` in its config; calls that leave `EmailMessage.From` empty fall back to it. On `smtp` the sender may carry a display name (`"Ops Team <ops@example.com>"`, non-ASCII names included): the envelope (`MAIL FROM`) gets the bare address and the `From` header the full form; a sender with `<` that does not parse as one RFC 5322 address is rejected with `core.ErrEmail`, and one without `<` that does not parse (a local user such as `root`) goes out unchanged. SES requires the sender (address or domain) to be verified; ACS requires the sending domain to be linked to the resource.
 
+> **SMTP sessions.** On `smtp` the context passed to `Send` or `HealthCheck` bounds the whole session, not only the dial: when it ends, a server that stops answering mid-conversation is cut off and the call fails with `core.ErrEmailSend`. Set `Config.DialContext` to open the connection yourself, for example to refuse internal addresses when the host comes from a user; the backend calls it with `"tcp"` and `host:port`, and an error it returns fails the send with `core.ErrEmailSend`.
+
 ---
 
 ## SQL
