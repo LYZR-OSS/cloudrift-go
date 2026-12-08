@@ -155,6 +155,9 @@ func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []s
 	if err := w.Close(); err != nil {
 		return sessionErr(ctx, err)
 	}
+	// The server has accepted the message: a failed QUIT is not a failed
+	// send, and is returned as it is, so a caller does not retry and send
+	// it twice.
 	return client.Quit()
 }
 
