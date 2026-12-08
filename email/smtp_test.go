@@ -607,6 +607,32 @@ func TestSMTPDialerRefusalIsASendError(t *testing.T) {
 	}
 }
 
+// closeTracker is a connection that records whether it was closed.
+type closeTracker struct {
+	net.Conn
+	closed bool
+}
+
+func (c *closeTracker) Close() error { c.closed = true; return nil }
+
+// A dialer may connect and then refuse, e.g. after checking RemoteAddr.
+func TestSMTPDialerRefusalClosesItsConnection(t *testing.T) {
+	refused := errors.New("refused by policy")
+	conn := &closeTracker{}
+	b, err := NewSMTP(Config{Host: "10.0.0.1", Mode: modePlaintext, DefaultFrom: "a@acme.com",
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, refused }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Send(context.Background(), EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+	if !errors.Is(err, refused) {
+		t.Errorf("err = %v; want the dialer's refusal", err)
+	}
+	if !conn.closed {
+		t.Error("the connection the dialer returned with its error was left open")
+	}
+}
+
 func TestSMTPDialerWithNoConnectionIsASendError(t *testing.T) {
 	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
 		b, err := NewSMTP(Config{Host: "10.0.0.1", Mode: mode, DefaultFrom: "a@acme.com",

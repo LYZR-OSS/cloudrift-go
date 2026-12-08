@@ -174,6 +174,10 @@ func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release fu
 	}
 	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
+		// A caller's dialer may connect and then refuse the address.
+		if conn != nil {
+			_ = conn.Close()
+		}
 		return nil, nil, err
 	}
 	if conn == nil {
