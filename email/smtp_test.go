@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/mail"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -250,5 +251,66 @@ func TestNewMessageID(t *testing.T) {
 	}
 	if first, second := newMessageID("a@b.com"), newMessageID("a@b.com"); first == second {
 		t.Error("Message-IDs should be unique")
+	}
+}
+
+// tarpitSMTPServer accepts connections and never answers: no greeting, no
+// TLS handshake. It stands for a server that is slow or holds the client on
+// purpose.
+func tarpitSMTPServer(t *testing.T) (host string, port int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu   sync.Mutex
+		held []net.Conn
+	)
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c)
+			mu.Unlock()
+		}
+	}()
+	addr := ln.Addr().(*net.TCPAddr)
+	return addr.IP.String(), addr.Port
+}
+
+func TestSMTPSessionEndsWithItsContext(t *testing.T) {
+	host, port := tarpitSMTPServer(t)
+	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
+		b, err := NewSMTP(Config{Host: host, Port: port, Mode: mode, DefaultFrom: "a@acme.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		done := make(chan error, 1)
+		go func() {
+			_, err := b.Send(ctx, EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, core.ErrEmailSend) {
+				t.Errorf("%s: err = %v; want core.ErrEmailSend", mode, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Errorf("%s: Send outlived its context's deadline by seconds", mode)
+		}
+		cancel()
 	}
 }

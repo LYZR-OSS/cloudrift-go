@@ -12,6 +12,7 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"strings"
+	"time"
 
 	"github.com/LYZR-OSS/cloudrift-go/core"
 )
@@ -117,10 +118,11 @@ func (b *SMTPBackend) SendBatch(ctx context.Context, msgs []EmailMessage) ([]str
 // deliver opens a connection per the mode, authenticates if credentials are
 // set, and writes the message.
 func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []string, raw []byte) error {
-	client, err := b.dial(ctx)
+	client, release, err := b.dial(ctx)
 	if err != nil {
 		return mapSMTPErr(err)
 	}
+	defer release()
 	defer client.Close()
 
 	if b.username != "" {
@@ -151,42 +153,52 @@ func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []s
 }
 
 // dial establishes the SMTP connection and performs the TLS handshake or
-// STARTTLS upgrade per the configured mode.
-func (b *SMTPBackend) dial(ctx context.Context) (*smtp.Client, error) {
+// STARTTLS upgrade per the configured mode. The session is bound to ctx:
+// when ctx ends, its connection's reads and writes fail at once, so a slow
+// or silent server holds the caller no longer than ctx allows. The caller
+// calls release once the session is over.
+func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release func(), err error) {
 	addr := net.JoinHostPort(b.host, fmt.Sprint(b.port))
 	var dialer net.Dialer
-
-	if b.mode == modeTLS {
-		conn, err := tls.DialWithDialer(&dialer, "tcp", addr, &tls.Config{ServerName: b.host})
-		if err != nil {
-			return nil, err
-		}
-		return smtp.NewClient(conn, b.host)
-	}
-
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	client, err := smtp.NewClient(conn, b.host)
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	release = func() { stop() }
+	fail := func(err error) (*smtp.Client, func(), error) {
+		stop()
+		_ = conn.Close()
+		return nil, nil, err
+	}
+
+	if b.mode == modeTLS {
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: b.host})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return fail(err)
+		}
+		conn = tlsConn
+	}
+	client, err = smtp.NewClient(conn, b.host)
 	if err != nil {
-		conn.Close()
-		return nil, err
+		return fail(err)
 	}
 	if b.mode == modeStartTLS {
 		if err := client.StartTLS(&tls.Config{ServerName: b.host}); err != nil {
 			client.Close()
-			return nil, err
+			stop()
+			return nil, nil, err
 		}
 	}
-	return client, nil
+	return client, release, nil
 }
 
 func (b *SMTPBackend) HealthCheck(ctx context.Context) bool {
-	client, err := b.dial(ctx)
+	client, release, err := b.dial(ctx)
 	if err != nil {
 		return false
 	}
+	defer release()
 	defer client.Close()
 	if err := client.Noop(); err != nil {
 		return false
