@@ -538,3 +538,20 @@ func TestSMTPDialerRefusalIsASendError(t *testing.T) {
 		}
 	}
 }
+
+func TestSMTPDialerWithNoConnectionIsASendError(t *testing.T) {
+	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
+		b, err := NewSMTP(Config{Host: "10.0.0.1", Mode: mode, DefaultFrom: "a@acme.com",
+			DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = b.Send(context.Background(), EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+		if !errors.Is(err, core.ErrEmailSend) {
+			t.Errorf("%s: err = %v; want core.ErrEmailSend", mode, err)
+		}
+		if b.HealthCheck(context.Background()) {
+			t.Errorf("%s: HealthCheck passed with a dialer that returns no connection", mode)
+		}
+	}
+}

@@ -173,6 +173,9 @@ func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release fu
 	if err != nil {
 		return nil, nil, err
 	}
+	if conn == nil {
+		return nil, nil, errors.New("DialContext returned no connection and no error")
+	}
 	// The deadline goes on the TCP connection itself, which stops a TLS
 	// connection over it too; conn is replaced by the TLS one below, so the
 	// callback, on another goroutine, must not read it.
