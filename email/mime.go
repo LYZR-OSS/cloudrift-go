@@ -8,7 +8,6 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/textproto"
-	"strings"
 )
 
 // buildMIME builds a raw RFC 5322 MIME message.
@@ -25,15 +24,15 @@ import (
 func buildMIME(sender string, msg EmailMessage, messageID string) ([]byte, error) {
 	var buf bytes.Buffer
 
-	writeHeader(&buf, "From", sender)
+	writeAddressHeader(&buf, "From", sender)
 	if len(msg.To) > 0 {
-		writeHeader(&buf, "To", strings.Join(msg.To, ", "))
+		writeAddressHeader(&buf, "To", addressHeader(msg.To))
 	}
 	if len(msg.Cc) > 0 {
-		writeHeader(&buf, "Cc", strings.Join(msg.Cc, ", "))
+		writeAddressHeader(&buf, "Cc", addressHeader(msg.Cc))
 	}
 	if len(msg.ReplyTo) > 0 {
-		writeHeader(&buf, "Reply-To", strings.Join(msg.ReplyTo, ", "))
+		writeAddressHeader(&buf, "Reply-To", addressHeader(msg.ReplyTo))
 	}
 	writeHeader(&buf, "Subject", msg.Subject)
 	if messageID != "" {
@@ -173,6 +172,24 @@ func writeHeader(buf *bytes.Buffer, key, value string) {
 	buf.WriteString(": ")
 	// RFC 2047-encode values with non-ASCII so headers stay 7-bit clean.
 	buf.WriteString(mime.QEncoding.Encode("UTF-8", value))
+	buf.WriteString("\r\n")
+}
+
+// writeAddressHeader writes an address header (From, To, Cc, Reply-To).
+// parseAddress and addressHeader already RFC 2047-encode display names and
+// unparsed entries, so the value is written as is: a parsed address with a
+// UTF-8 local part or domain goes out as RFC 6532 UTF-8, which SMTPUTF8
+// servers accept, instead of inside an encoded-word, where no client can
+// read it. A value with a control character falls back to writeHeader's
+// encoding, so a CR or LF can never start a new header.
+func writeAddressHeader(buf *bytes.Buffer, key, value string) {
+	if hasControl(value) {
+		writeHeader(buf, key, value)
+		return
+	}
+	buf.WriteString(textproto.CanonicalMIMEHeaderKey(key))
+	buf.WriteString(": ")
+	buf.WriteString(value)
 	buf.WriteString("\r\n")
 }
 

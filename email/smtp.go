@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/mail"
 	"net/smtp"
 	"net/textproto"
 	"strings"
@@ -81,30 +80,36 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	}
 	// The sender may carry a display name ("Ops <ops@example.com>"). The
 	// envelope (MAIL FROM) takes only the bare address; the From header takes
-	// the full form.
-	envelope, header, address := sender, sender, sender
-	if from, err := mail.ParseAddress(sender); err == nil {
-		envelope, header, address = addrSpec(from), fromHeader(from), from.Address
-	} else if strings.Contains(sender, "<") {
+	// the full form. Recipients are handled the same way.
+	from, err := parseAddress(sender)
+	if err != nil {
 		return "", fmt.Errorf("%w: invalid sender %q: %w", core.ErrEmail, sender, err)
 	}
-	// Otherwise the sender is not an RFC 5322 address but has no display name
-	// either, e.g. a local user ("root") or "first..last@acme.com". Relays
-	// commonly accept those, so it goes out unchanged, as before 1.4.1.
+	// Bcc recipients go in the envelope, never in the headers.
+	recipients := make([]string, 0, len(msg.To)+len(msg.Cc)+len(msg.Bcc))
+	for _, list := range [][]string{msg.To, msg.Cc, msg.Bcc} {
+		for _, r := range list {
+			rcpt, err := parseAddress(r)
+			if err != nil {
+				return "", fmt.Errorf("%w: invalid recipient %q: %w", core.ErrEmail, r, err)
+			}
+			recipients = append(recipients, rcpt.spec)
+		}
+	}
+	// Reply-To is not in the envelope, but buildMIME parses it the same way.
+	for _, r := range msg.ReplyTo {
+		if _, err := parseAddress(r); err != nil {
+			return "", fmt.Errorf("%w: invalid reply-to address %q: %w", core.ErrEmail, r, err)
+		}
+	}
 
-	messageID := newMessageID(address)
-	raw, err := buildMIME(header, msg, messageID)
+	messageID := newMessageID(from.bare)
+	raw, err := buildMIME(from.header, msg, messageID)
 	if err != nil {
 		return "", fmt.Errorf("%w: building MIME message: %w", core.ErrEmailSend, err)
 	}
 
-	// Bcc recipients go in the envelope, never in the headers.
-	recipients := make([]string, 0, len(msg.To)+len(msg.Cc)+len(msg.Bcc))
-	recipients = append(recipients, msg.To...)
-	recipients = append(recipients, msg.Cc...)
-	recipients = append(recipients, msg.Bcc...)
-
-	if err := b.deliver(ctx, envelope, recipients, raw); err != nil {
+	if err := b.deliver(ctx, from.spec, recipients, raw); err != nil {
 		return "", err
 	}
 	return messageID, nil
@@ -198,34 +203,26 @@ func (b *SMTPBackend) HealthCheck(ctx context.Context) bool {
 // long-lived sockets.
 func (b *SMTPBackend) Close(ctx context.Context) error { return nil }
 
-// fromHeader renders the From header value: the bare address when the sender
-// has no display name, otherwise "Name <address>" with the name quoted or
-// RFC 2047-encoded by net/mail, so a non-ASCII name stays 7-bit clean.
-func fromHeader(from *mail.Address) string {
-	if from.Name == "" {
-		return addrSpec(from)
-	}
-	return from.String()
-}
-
-// addrSpec returns the sender's bare address as it must be written on the
-// wire. mail.Address.Address holds the local part unquoted ("john doe" for
-// "\"john doe\"@acme.com"); net/mail's String re-quotes it where needed.
-func addrSpec(a *mail.Address) string {
-	s := (&mail.Address{Address: a.Address}).String()
-	return strings.TrimSuffix(strings.TrimPrefix(s, "<"), ">")
-}
-
 // newMessageID generates an RFC 5322 Message-ID using the domain of the bare
-// sender address (or "localhost" when it cannot be derived).
+// sender address (or "localhost" when it cannot be derived or is not
+// ASCII: a Message-ID must be 7-bit).
 func newMessageID(address string) string {
 	domain := "localhost"
-	if i := strings.LastIndex(address, "@"); i >= 0 && i < len(address)-1 {
+	if i := strings.LastIndex(address, "@"); i >= 0 && i < len(address)-1 && isASCII(address[i+1:]) {
 		domain = address[i+1:]
 	}
 	var rnd [16]byte
 	_, _ = rand.Read(rnd[:])
 	return fmt.Sprintf("<%s@%s>", hex.EncodeToString(rnd[:]), domain)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func mapSMTPErr(err error) error {
