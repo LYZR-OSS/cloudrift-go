@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -37,6 +38,9 @@ type SMTPBackend struct {
 	password    string
 	defaultFrom string
 	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	// roots are the CAs the server's certificate is checked against; nil is
+	// the system's. Only tests set it.
+	roots *x509.CertPool
 }
 
 var _ Backend = (*SMTPBackend)(nil)
@@ -169,7 +173,11 @@ func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release fu
 	if err != nil {
 		return nil, nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	// The deadline goes on the TCP connection itself, which stops a TLS
+	// connection over it too; conn is replaced by the TLS one below, so the
+	// callback, on another goroutine, must not read it.
+	raw := conn
+	stop := context.AfterFunc(ctx, func() { _ = raw.SetDeadline(time.Unix(1, 0)) })
 	release = func() { stop() }
 	fail := func(err error) (*smtp.Client, func(), error) {
 		stop()
@@ -178,7 +186,7 @@ func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release fu
 	}
 
 	if b.mode == modeTLS {
-		tlsConn := tls.Client(conn, &tls.Config{ServerName: b.host})
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: b.host, RootCAs: b.roots})
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			return fail(err)
 		}
@@ -189,7 +197,7 @@ func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release fu
 		return fail(err)
 	}
 	if b.mode == modeStartTLS {
-		if err := client.StartTLS(&tls.Config{ServerName: b.host}); err != nil {
+		if err := client.StartTLS(&tls.Config{ServerName: b.host, RootCAs: b.roots}); err != nil {
 			client.Close()
 			stop()
 			return nil, nil, err

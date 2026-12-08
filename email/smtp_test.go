@@ -3,8 +3,15 @@ package email
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"math/big"
 	"net"
 	"net/mail"
 	"strings"
@@ -313,6 +320,183 @@ func TestSMTPSessionEndsWithItsContext(t *testing.T) {
 			t.Errorf("%s: Send outlived its context's deadline by seconds", mode)
 		}
 		cancel()
+	}
+}
+
+// testCert returns a self-signed certificate for 127.0.0.1 and a pool that
+// trusts it.
+func testCert(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
+}
+
+// stallingSMTP returns a backend in mode whose server greets, completes TLS
+// as the mode asks, and answers until the client sends stallAt ("MAIL",
+// "NOOP", or "." for the end of DATA); from then on it reads and never
+// answers. stalled is closed once the server stops answering.
+func stallingSMTP(t *testing.T, mode, stallAt string) (b *SMTPBackend, stalled <-chan struct{}) {
+	t.Helper()
+	cert, roots := testCert(t)
+	cfg := &tls.Config{Certificates: []tls.Certificate{cert}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().(*net.TCPAddr)
+	if mode == modeTLS {
+		ln = tls.NewListener(ln, cfg)
+	}
+	ch := make(chan struct{})
+	accepted := make(chan net.Conn, 1)
+	t.Cleanup(func() {
+		_ = ln.Close()
+		select {
+		case c := <-accepted:
+			_ = c.Close()
+		default:
+		}
+	})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- conn
+		r := bufio.NewReader(conn)
+		reply := func(s string) { _, _ = io.WriteString(conn, s+"\r\n") }
+		reply("220 fake ESMTP")
+	session:
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			verb := strings.ToUpper(strings.TrimRight(line, "\r\n"))
+			if strings.HasPrefix(verb, stallAt) {
+				break
+			}
+			switch {
+			case strings.HasPrefix(verb, "EHLO"):
+				if _, upgraded := conn.(*tls.Conn); mode == modeStartTLS && !upgraded {
+					reply("250-fake")
+					reply("250 STARTTLS")
+				} else {
+					reply("250 fake")
+				}
+			case verb == "STARTTLS":
+				reply("220 go ahead")
+				tc := tls.Server(conn, cfg)
+				if tc.Handshake() != nil {
+					return
+				}
+				conn, r = tc, bufio.NewReader(tc)
+			case verb == "DATA":
+				reply("354 go ahead")
+				for {
+					l, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if l == ".\r\n" {
+						break
+					}
+				}
+				if stallAt == "." {
+					break session
+				}
+				reply("250 queued")
+			case verb == "QUIT":
+				reply("221 bye")
+				return
+			default:
+				reply("250 ok")
+			}
+		}
+		close(ch)
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	b, err = NewSMTP(Config{Host: addr.IP.String(), Port: addr.Port, Mode: mode, DefaultFrom: "a@acme.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.roots = roots
+	return b, ch
+}
+
+func TestSMTPSendEndsWhenTheServerStalls(t *testing.T) {
+	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
+		for _, stallAt := range []string{"MAIL", "."} {
+			t.Run(mode+" at "+stallAt, func(t *testing.T) {
+				b, stalled := stallingSMTP(t, mode, stallAt)
+				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					_, err := b.Send(ctx, EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+					done <- err
+				}()
+				select {
+				case err := <-done:
+					if !errors.Is(err, core.ErrEmailSend) {
+						t.Errorf("err = %v; want core.ErrEmailSend", err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("Send outlived its context's deadline by seconds")
+				}
+				select {
+				case <-stalled:
+				default:
+					t.Error("the session ended before the server stalled")
+				}
+			})
+		}
+	}
+}
+
+func TestSMTPHealthCheckEndsWhenTheServerStalls(t *testing.T) {
+	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
+		t.Run(mode, func(t *testing.T) {
+			b, stalled := stallingSMTP(t, mode, "NOOP")
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			done := make(chan bool, 1)
+			go func() { done <- b.HealthCheck(ctx) }()
+			select {
+			case ok := <-done:
+				if ok {
+					t.Error("HealthCheck passed against a server that stopped answering")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("HealthCheck outlived its context's deadline by seconds")
+			}
+			select {
+			case <-stalled:
+			default:
+				t.Error("the session ended before the server stalled")
+			}
+		})
 	}
 }
 
