@@ -395,7 +395,7 @@ ok := em.HealthCheck(ctx)
 err = em.Close(ctx)
 ```
 
-> **Default sender.** Each backend takes a `DefaultFrom` in its config; calls that leave `EmailMessage.From` empty fall back to it. SES requires the sender (address or domain) to be verified; ACS requires the sending domain to be linked to the resource.
+> **Default sender.** Each backend takes a `DefaultFrom` in its config; calls that leave `EmailMessage.From` empty fall back to it. On `smtp` the sender may carry a display name (`"Ops Team <ops@example.com>"`, non-ASCII names included): the envelope (`MAIL FROM`) gets the bare address and the `From` header the full form; a sender with `<` that does not parse as one RFC 5322 address is rejected with `core.ErrEmail`, and one without `<` that does not parse (a local user such as `root`) goes out unchanged. SES requires the sender (address or domain) to be verified; ACS requires the sending domain to be linked to the resource.
 
 ---
 

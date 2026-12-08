@@ -1,0 +1,254 @@
+package email
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"net"
+	"net/mail"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LYZR-OSS/cloudrift-go/core"
+)
+
+// smtpCapture is what fakeSMTPServer recorded for one session.
+type smtpCapture struct {
+	mailFrom string   // MAIL FROM argument, e.g. "<a@b.com>"
+	rcptTo   []string // RCPT TO arguments
+	data     string   // the message, dot-unstuffed
+}
+
+// fakeSMTPServer accepts one plaintext SMTP session, records the envelope and
+// the message, and sends the result on the returned channel. It speaks just
+// enough SMTP for net/smtp's client: no extensions, no auth.
+func fakeSMTPServer(t *testing.T) (host string, port int, got <-chan smtpCapture) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	ch := make(chan smtpCapture, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		r := bufio.NewReader(conn)
+		reply := func(s string) { _, _ = conn.Write([]byte(s + "\r\n")) }
+		var c smtpCapture
+		reply("220 fake ESMTP")
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			line = strings.TrimRight(line, "\r\n")
+			verb := strings.ToUpper(line)
+			switch {
+			case strings.HasPrefix(verb, "EHLO"), strings.HasPrefix(verb, "HELO"):
+				reply("250 fake")
+			case strings.HasPrefix(verb, "MAIL FROM:"):
+				c.mailFrom = line[len("MAIL FROM:"):]
+				reply("250 ok")
+			case strings.HasPrefix(verb, "RCPT TO:"):
+				c.rcptTo = append(c.rcptTo, line[len("RCPT TO:"):])
+				reply("250 ok")
+			case verb == "DATA":
+				reply("354 go ahead")
+				var b strings.Builder
+				for {
+					l, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if l == ".\r\n" {
+						break
+					}
+					b.WriteString(strings.TrimPrefix(l, "."))
+				}
+				c.data = b.String()
+				reply("250 queued")
+			case verb == "QUIT":
+				reply("221 bye")
+				ch <- c
+				return
+			default:
+				reply("502 not implemented")
+			}
+		}
+	}()
+	addr := ln.Addr().(*net.TCPAddr)
+	return addr.IP.String(), addr.Port, ch
+}
+
+// awaitSMTP waits for the fake server's capture, failing the test instead of
+// hanging when the server goroutine exits early.
+func awaitSMTP(t *testing.T, got <-chan smtpCapture) smtpCapture {
+	t.Helper()
+	select {
+	case c := <-got:
+		return c
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fake SMTP server recorded no complete session")
+		return smtpCapture{}
+	}
+}
+
+func TestSMTPSenderForms(t *testing.T) {
+	tests := []struct {
+		name     string
+		sender   string
+		wantFrom mail.Address // the From header, decoded
+		wantRaw  string       // the From header as written, 7-bit
+		wantMail string       // the MAIL FROM argument
+	}{
+		{"bare address", "alerts@acme.com",
+			mail.Address{Address: "alerts@acme.com"}, "alerts@acme.com", "<alerts@acme.com>"},
+		{"display name", "opencontroller <alerts@acme.com>",
+			mail.Address{Name: "opencontroller", Address: "alerts@acme.com"}, `"opencontroller" <alerts@acme.com>`, "<alerts@acme.com>"},
+		{"quoted name with a comma", `"Ops, Team" <ops@acme.com>`,
+			mail.Address{Name: "Ops, Team", Address: "ops@acme.com"}, `"Ops, Team" <ops@acme.com>`, "<ops@acme.com>"},
+		{"non-ASCII name", "Zoë Ops <ops@acme.com>",
+			mail.Address{Name: "Zoë Ops", Address: "ops@acme.com"}, "=?utf-8?q?Zo=C3=AB_Ops?= <ops@acme.com>", "<ops@acme.com>"},
+		// A quoted local part keeps its quotes on the wire.
+		{"quoted local part", `"john doe"@acme.com`,
+			mail.Address{Address: "john doe@acme.com"}, `"john doe"@acme.com`, `<"john doe"@acme.com>`},
+		{"quoted local part with a name", `Ops <"john doe"@acme.com>`,
+			mail.Address{Name: "Ops", Address: "john doe@acme.com"}, `"Ops" <"john doe"@acme.com>`, `<"john doe"@acme.com>`},
+		// Needlessly quoted local parts are written plainly.
+		{"needless quotes", `"a.b"@acme.com`,
+			mail.Address{Address: "a.b@acme.com"}, "a.b@acme.com", "<a.b@acme.com>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, port, got := fakeSMTPServer(t)
+			b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: tt.sender})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := b.Send(context.Background(), EmailMessage{
+				To: []string{"bob@example.com"}, Bcc: []string{"audit@example.com"},
+				Subject: "hi", BodyText: "hello"})
+			if err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			c := awaitSMTP(t, got)
+
+			// The envelope carries only the bare address.
+			if c.mailFrom != tt.wantMail {
+				t.Errorf("MAIL FROM:%s; want %s", c.mailFrom, tt.wantMail)
+			}
+			if strings.Join(c.rcptTo, ",") != "<bob@example.com>,<audit@example.com>" {
+				t.Errorf("RCPT TO = %v", c.rcptTo)
+			}
+
+			m, err := mail.ReadMessage(strings.NewReader(c.data))
+			if err != nil {
+				t.Fatalf("parsing the sent message: %v", err)
+			}
+			if raw := m.Header.Get("From"); raw != tt.wantRaw {
+				t.Errorf("From header = %q; want %q", raw, tt.wantRaw)
+			}
+			from, err := m.Header.AddressList("From")
+			if err != nil || len(from) != 1 || *from[0] != tt.wantFrom {
+				t.Errorf("From = %v, %v; want %v", from, err, tt.wantFrom)
+			}
+			if m.Header.Get("Bcc") != "" {
+				t.Error("Bcc leaked into the headers")
+			}
+			// The Message-ID takes the bare address's domain.
+			if m.Header.Get("Message-Id") != id || !strings.HasSuffix(id, "@acme.com>") {
+				t.Errorf("Message-ID = %q (header %q); want @acme.com", id, m.Header.Get("Message-Id"))
+			}
+		})
+	}
+}
+
+func TestSMTPMessageFromOverridesDefault(t *testing.T) {
+	host, port, got := fakeSMTPServer(t)
+	b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: "noreply@acme.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(context.Background(), EmailMessage{From: "Billing <billing@acme.com>",
+		To: []string{"bob@example.com"}, Subject: "s", BodyHTML: "<b>x</b>"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if c := awaitSMTP(t, got); c.mailFrom != "<billing@acme.com>" {
+		t.Fatalf("MAIL FROM:%s; want <billing@acme.com>", c.mailFrom)
+	}
+}
+
+// A sender net/mail cannot parse but with no angle bracket goes out unchanged,
+// as before 1.4.1: local relays accept local users and loose local parts.
+func TestSMTPUnparsedSenderPassesThrough(t *testing.T) {
+	for sender, domain := range map[string]string{
+		"root":                 "localhost",
+		"first..last@acme.com": "acme.com",
+	} {
+		t.Run(sender, func(t *testing.T) {
+			host, port, got := fakeSMTPServer(t)
+			b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: sender})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := b.Send(context.Background(), EmailMessage{
+				To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+			if err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			c := awaitSMTP(t, got)
+			if c.mailFrom != "<"+sender+">" {
+				t.Errorf("MAIL FROM:%s; want <%s>", c.mailFrom, sender)
+			}
+			m, err := mail.ReadMessage(strings.NewReader(c.data))
+			if err != nil {
+				t.Fatalf("parsing the sent message: %v", err)
+			}
+			if raw := m.Header.Get("From"); raw != sender {
+				t.Errorf("From header = %q; want %q", raw, sender)
+			}
+			if !strings.HasSuffix(id, "@"+domain+">") {
+				t.Errorf("Message-ID = %q; want @%s", id, domain)
+			}
+		})
+	}
+}
+
+func TestSMTPInvalidSender(t *testing.T) {
+	// Rejected before any connection: port 1 is never dialled.
+	b, err := NewSMTP(Config{Mode: "plaintext", Host: "127.0.0.1", Port: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each has an angle bracket, so it was meant as "Name <address>" and
+	// never produced a valid MAIL FROM.
+	for _, sender := range []string{"ops <ops@acme.com", "Ops: Alerts <a@acme.com>", "Ops <root>"} {
+		_, err := b.Send(context.Background(), EmailMessage{From: sender,
+			To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+		if !errors.Is(err, core.ErrEmail) || errors.Is(err, core.ErrEmailSend) {
+			t.Errorf("sender %q: err = %v; want core.ErrEmail (a config error, not a send failure)", sender, err)
+		}
+	}
+}
+
+func TestNewMessageID(t *testing.T) {
+	for addr, domain := range map[string]string{
+		"alerts@acme.com": "acme.com",
+		"a@b@c.example":   "c.example",
+		"nodomain":        "localhost",
+		"trailing@":       "localhost",
+	} {
+		id := newMessageID(addr)
+		if !strings.HasPrefix(id, "<") || !strings.HasSuffix(id, "@"+domain+">") {
+			t.Errorf("newMessageID(%q) = %q; want <...@%s>", addr, id, domain)
+		}
+	}
+	if first, second := newMessageID("a@b.com"), newMessageID("a@b.com"); first == second {
+		t.Error("Message-IDs should be unique")
+	}
+}
