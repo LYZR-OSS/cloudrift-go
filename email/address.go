@@ -16,16 +16,17 @@ type address struct {
 // "Name <address>"; net/mail quotes or RFC 2047-encodes the name, so a
 // non-ASCII name stays 7-bit clean.
 //
-// An address net/mail rejects is returned unchanged when it has no "<": relays
-// commonly accept a local user ("root") or "first..last@acme.com". One with
-// "<" is an error, since it was meant as "Name <address>" and never produced a
-// valid envelope.
+// An address net/mail rejects is returned unchanged when it has no angle
+// bracket or line break: relays commonly accept a local user ("root") or
+// "first..last@acme.com". One with "<" or ">" is an error, since it was meant
+// as "Name <address>" and never produced a valid envelope. So is one with a CR
+// or LF, which could otherwise start a new header or SMTP command.
 func parseAddress(s string) (address, error) {
 	a, err := mail.ParseAddress(s)
 	if err == nil {
 		return address{spec: addrSpec(a), header: headerForm(a), bare: a.Address}, nil
 	}
-	if strings.Contains(s, "<") {
+	if strings.ContainsAny(s, "<>\r\n") {
 		return address{}, err
 	}
 	return address{spec: s, header: s, bare: s}, nil

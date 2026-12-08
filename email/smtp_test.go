@@ -230,8 +230,10 @@ func TestSMTPInvalidSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Each has an angle bracket, so it was meant as "Name <address>" and
-	// never produced a valid MAIL FROM.
-	for _, sender := range []string{"ops <ops@acme.com", "Ops: Alerts <a@acme.com>", "Ops <root>"} {
+	// never produced a valid MAIL FROM, or a line break, which must never
+	// reach the envelope or the headers.
+	for _, sender := range []string{"ops <ops@acme.com", "Ops: Alerts <a@acme.com>", "Ops <root>",
+		"ops@acme.com>", "root\r\nBcc: evil@example.com", "a@acme.com\r\nX-Inj: 1", "a@acme.com\n"} {
 		_, err := b.Send(context.Background(), EmailMessage{From: sender,
 			To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
 		if !errors.Is(err, core.ErrEmail) || errors.Is(err, core.ErrEmailSend) {
@@ -314,6 +316,8 @@ func TestSMTPInvalidRecipient(t *testing.T) {
 		{To: []string{"bob <bob@example.com"}},
 		{To: []string{"bob@example.com"}, Cc: []string{"Ops: Team <ops@acme.com>"}},
 		{To: []string{"bob@example.com"}, Bcc: []string{"Audit <audit>"}},
+		{To: []string{"bob@example.com>"}},
+		{To: []string{"bob@example.com\r\nBcc: evil@example.com"}},
 	} {
 		msg.Subject, msg.BodyText = "s", "x"
 		_, err := b.Send(context.Background(), msg)
