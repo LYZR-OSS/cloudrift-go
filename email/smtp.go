@@ -96,6 +96,12 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 			recipients = append(recipients, rcpt.spec)
 		}
 	}
+	// Reply-To is not in the envelope, but buildMIME parses it the same way.
+	for _, r := range msg.ReplyTo {
+		if _, err := parseAddress(r); err != nil {
+			return "", fmt.Errorf("%w: invalid reply-to address %q: %w", core.ErrEmail, r, err)
+		}
+	}
 
 	messageID := newMessageID(from.bare)
 	raw, err := buildMIME(from.header, msg, messageID)

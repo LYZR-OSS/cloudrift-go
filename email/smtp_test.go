@@ -274,7 +274,7 @@ func TestSMTPRecipientsWithDisplayNames(t *testing.T) {
 		To:      []string{"Bob <bob@example.com>", "carol@example.com"},
 		Cc:      []string{"Zoë <zoe@example.com>"},
 		Bcc:     []string{"Audit <audit@example.com>", "root"},
-		ReplyTo: []string{"Help, Desk <help@acme.com>", `"Help, Desk" <help@acme.com>`},
+		ReplyTo: []string{`"Help, Desk" <help@acme.com>`, "root"},
 		Subject: "s", BodyText: "x"}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -294,8 +294,8 @@ func TestSMTPRecipientsWithDisplayNames(t *testing.T) {
 		{"To", `"Bob" <bob@example.com>, carol@example.com`},
 		// The name is encoded on its own; the address stays readable.
 		{"Cc", "=?utf-8?q?Zo=C3=AB?= <zoe@example.com>"},
-		// Unparsed entries are written as given.
-		{"Reply-To", `Help, Desk <help@acme.com>, "Help, Desk" <help@acme.com>`},
+		// An unparsed ASCII entry is written as given.
+		{"Reply-To", `"Help, Desk" <help@acme.com>, root`},
 	} {
 		if got := m.Header.Get(h.key); got != h.raw {
 			t.Errorf("%s header = %q; want %q", h.key, got, h.raw)
@@ -323,33 +323,15 @@ func TestSMTPInvalidRecipient(t *testing.T) {
 		{To: []string{"bob@example.com>"}},
 		{To: []string{"bob@example.com\r\nBcc: evil@example.com"}},
 		{To: []string{"bob@example.com"}, Bcc: []string{"audit@example.com\x00"}},
+		// Reply-To never reaches the envelope, so net/smtp's own CR/LF
+		// check does not cover it.
+		{To: []string{"bob@example.com"}, ReplyTo: []string{"Help Desk <help@acme.com>", "ok@x.com\r\nBcc: e@x"}},
+		{To: []string{"bob@example.com"}, ReplyTo: []string{"Zoë, Help <help@acme.com>"}},
 	} {
 		msg.Subject, msg.BodyText = "s", "x"
 		_, err := b.Send(context.Background(), msg)
 		if !errors.Is(err, core.ErrEmail) || errors.Is(err, core.ErrEmailSend) {
 			t.Errorf("%v: err = %v; want core.ErrEmail", msg, err)
 		}
-	}
-}
-
-// A CR or LF in an address header must not start a new header.
-func TestSMTPAddressHeaderInjection(t *testing.T) {
-	host, port, got := fakeSMTPServer(t)
-	b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: "ops@acme.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Reply-To never reaches the envelope, so net/smtp's own CR/LF check
-	// does not cover it.
-	if _, err := b.Send(context.Background(), EmailMessage{To: []string{"bob@example.com"},
-		ReplyTo: []string{"help@acme.com\r\nBcc: evil@example.com"}, Subject: "s", BodyText: "x"}); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	m, err := mail.ReadMessage(strings.NewReader(awaitSMTP(t, got).data))
-	if err != nil {
-		t.Fatalf("parsing the sent message: %v", err)
-	}
-	if m.Header.Get("Bcc") != "" {
-		t.Errorf("a CR/LF in Reply-To started a Bcc header: %q", m.Header.Get("Bcc"))
 	}
 }
