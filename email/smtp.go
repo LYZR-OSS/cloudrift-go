@@ -198,15 +198,25 @@ func (b *SMTPBackend) HealthCheck(ctx context.Context) bool {
 func (b *SMTPBackend) Close(ctx context.Context) error { return nil }
 
 // newMessageID generates an RFC 5322 Message-ID using the domain of the bare
-// sender address (or "localhost" when it cannot be derived).
+// sender address (or "localhost" when it cannot be derived or is not
+// ASCII: a Message-ID must be 7-bit).
 func newMessageID(address string) string {
 	domain := "localhost"
-	if i := strings.LastIndex(address, "@"); i >= 0 && i < len(address)-1 {
+	if i := strings.LastIndex(address, "@"); i >= 0 && i < len(address)-1 && isASCII(address[i+1:]) {
 		domain = address[i+1:]
 	}
 	var rnd [16]byte
 	_, _ = rand.Read(rnd[:])
 	return fmt.Sprintf("<%s@%s>", hex.EncodeToString(rnd[:]), domain)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func mapSMTPErr(err error) error {
