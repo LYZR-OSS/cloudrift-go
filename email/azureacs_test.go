@@ -41,6 +41,8 @@ func TestACSSenderAddressIsBare(t *testing.T) {
 		"ops@example.com":               "ops@example.com",
 		"Ops Team <ops@example.com>":    "ops@example.com",
 		`"Ops, Team" <ops@example.com>`: "ops@example.com",
+		// A charset net/mail cannot decode; the name is dropped anyway.
+		"=?windows-1252?q?Caf=E9?= <ops@example.com>": "ops@example.com",
 	} {
 		b, got := fakeACS(t)
 		if _, err := b.Send(context.Background(), EmailMessage{From: sender,

@@ -86,6 +86,38 @@ func TestSESSenderWithDisplayName(t *testing.T) {
 	}
 }
 
+// A display name already RFC 2047-encoded in a charset net/mail cannot
+// decode goes to SES as given, as before 1.4.2: SES accepts any charset.
+func TestSESSenderNameInOtherCharset(t *testing.T) {
+	const sender = "=?windows-1252?q?Caf=E9?= <ops@acme.com>"
+	for name, msg := range map[string]EmailMessage{
+		"simple":   {},
+		"raw MIME": {Attachments: []Attachment{{Filename: "a.txt", Content: []byte("a")}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, got := fakeSES(t)
+			msg.From, msg.To, msg.Subject, msg.BodyText = sender, []string{"bob@example.com"}, "s", "x"
+			if _, err := b.Send(context.Background(), msg); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			req := <-got
+			if req.FromEmailAddress != sender {
+				t.Errorf("FromEmailAddress = %q; want %q", req.FromEmailAddress, sender)
+			}
+			if req.Content.Raw == nil {
+				return
+			}
+			m, err := mail.ReadMessage(strings.NewReader(string(req.Content.Raw.Data)))
+			if err != nil {
+				t.Fatalf("parsing the raw message: %v", err)
+			}
+			if raw := m.Header.Get("From"); raw != sender {
+				t.Errorf("From header = %q; want %q", raw, sender)
+			}
+		})
+	}
+}
+
 func TestSESInvalidSender(t *testing.T) {
 	b, got := fakeSES(t)
 	_, err := b.Send(context.Background(), EmailMessage{From: "ops <ops@acme.com",

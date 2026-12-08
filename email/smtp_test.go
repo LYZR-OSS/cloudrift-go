@@ -310,6 +310,44 @@ func TestSMTPRecipientsWithDisplayNames(t *testing.T) {
 	}
 }
 
+// A display name already RFC 2047-encoded in a charset net/mail cannot
+// decode is kept as given: the envelope gets the bare address and the
+// header the name, still 7-bit, with the address.
+func TestSMTPNameInOtherCharset(t *testing.T) {
+	const name = "=?windows-1252?q?Caf=E9?="
+	host, port, got := fakeSMTPServer(t)
+	b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: name + " <ops@acme.com>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(context.Background(), EmailMessage{
+		To:      []string{name + " <bob@example.com>"},
+		Cc:      []string{name + " <carol@example.com>"},
+		Bcc:     []string{name + " <audit@example.com>"},
+		ReplyTo: []string{name + " <help@acme.com>"},
+		Subject: "s", BodyText: "x"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	c := awaitSMTP(t, got)
+	if c.mailFrom != "<ops@acme.com>" {
+		t.Errorf("MAIL FROM:%s; want <ops@acme.com>", c.mailFrom)
+	}
+	want := "<bob@example.com>,<carol@example.com>,<audit@example.com>"
+	if strings.Join(c.rcptTo, ",") != want {
+		t.Errorf("RCPT TO = %v; want %s", c.rcptTo, want)
+	}
+	m, err := mail.ReadMessage(strings.NewReader(c.data))
+	if err != nil {
+		t.Fatalf("parsing the sent message: %v", err)
+	}
+	for key, addr := range map[string]string{"From": "ops@acme.com", "To": "bob@example.com",
+		"Cc": "carol@example.com", "Reply-To": "help@acme.com"} {
+		if got, want := m.Header.Get(key), name+" <"+addr+">"; got != want {
+			t.Errorf("%s header = %q; want %q", key, got, want)
+		}
+	}
+}
+
 func TestSMTPInvalidRecipient(t *testing.T) {
 	// Rejected before any connection: port 1 is never dialled.
 	b, err := NewSMTP(Config{Mode: "plaintext", Host: "127.0.0.1", Port: 1, DefaultFrom: "ops@acme.com"})

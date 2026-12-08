@@ -1,6 +1,7 @@
 package email
 
 import (
+	"io"
 	"mime"
 	"net/mail"
 	"strings"
@@ -24,15 +25,48 @@ type address struct {
 // and never produced a valid envelope. So is one with a control character
 // (see hasControl): a CR or LF could otherwise start a new header or SMTP
 // command.
+//
+// A display name already RFC 2047-encoded in a charset net/mail cannot
+// decode (it knows only UTF-8, ISO-8859-1 and US-ASCII), such as
+// "=?windows-1252?q?Caf=E9?= <ops@acme.com>", does not fail the parse: the
+// address is taken as usual (see keepEncodedName).
 func parseAddress(s string) (address, error) {
-	a, err := mail.ParseAddress(s)
+	undecoded := false
+	p := mail.AddressParser{WordDecoder: &mime.WordDecoder{
+		CharsetReader: func(_ string, r io.Reader) (io.Reader, error) {
+			undecoded = true
+			return r, nil
+		},
+	}}
+	a, err := p.Parse(s)
 	if err == nil {
-		return address{spec: addrSpec(a), header: headerForm(a), bare: a.Address}, nil
+		spec, header := addrSpec(a), headerForm(a)
+		if undecoded {
+			header = keepEncodedName(s, spec)
+		}
+		return address{spec: spec, header: header, bare: a.Address}, nil
 	}
 	if strings.ContainsAny(s, "<>") || hasControl(s) {
 		return address{}, err
 	}
 	return address{spec: s, header: unparsedHeader(s), bare: s}, nil
+}
+
+// keepEncodedName renders the header form of s, a "Name <address>" whose
+// name net/mail could not decode. mail.Address.Name then holds the raw
+// bytes of another charset, which String would label UTF-8, so the name is
+// kept as given, already 7-bit, before the parsed address. A name that is
+// not 7-bit, or a name in a comment, is dropped.
+func keepEncodedName(s, spec string) string {
+	i := strings.LastIndex(s, "<")
+	if i <= 0 {
+		return spec
+	}
+	name := strings.TrimSpace(s[:i])
+	if name == "" || !isASCII(name) || hasControl(name) || strings.ContainsAny(name, "<>") {
+		return spec
+	}
+	return name + " <" + spec + ">"
 }
 
 // unparsedHeader renders an address that does not parse for a header. Only
