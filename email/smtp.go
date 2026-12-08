@@ -261,10 +261,13 @@ func newMessageID(address string) string {
 	return fmt.Sprintf("<%s@%s>", hex.EncodeToString(rnd[:]), domain)
 }
 
-// sessionErr maps an error from an SMTP session. Once ctx has ended, the
-// error is taken to come from it, and names its cause.
+// sessionErr maps an error from an SMTP session. A reply from the server is
+// mapped by its code even once ctx has ended, so a rejected recipient is
+// not retried as a failed send. Any other error after ctx has ended is
+// taken to come from it, and names its cause.
 func sessionErr(ctx context.Context, err error) error {
-	if ctx.Err() == nil {
+	var protoErr *textproto.Error
+	if ctx.Err() == nil || errors.As(err, &protoErr) {
 		return mapSMTPErr(err)
 	}
 	if cause := context.Cause(ctx); !errors.Is(err, cause) {

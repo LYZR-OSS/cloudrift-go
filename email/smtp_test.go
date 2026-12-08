@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/mail"
+	"net/textproto"
 	"strings"
 	"sync"
 	"testing"
@@ -620,5 +621,14 @@ func TestSMTPDialerWithNoConnectionIsASendError(t *testing.T) {
 		if b.HealthCheck(context.Background()) {
 			t.Errorf("%s: HealthCheck passed with a dialer that returns no connection", mode)
 		}
+	}
+}
+
+func TestSMTPReplyKeepsItsMeaningAfterTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := sessionErr(ctx, &textproto.Error{Code: 550, Msg: "no such user"})
+	if !errors.Is(err, core.ErrRecipientRejected) {
+		t.Errorf("err = %v; want core.ErrRecipientRejected", err)
 	}
 }
