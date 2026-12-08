@@ -36,6 +36,7 @@ type SMTPBackend struct {
 	username    string
 	password    string
 	defaultFrom string
+	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 var _ Backend = (*SMTPBackend)(nil)
@@ -72,6 +73,7 @@ func NewSMTP(cfg Config) (*SMTPBackend, error) {
 		username:    cfg.Username,
 		password:    cfg.Password,
 		defaultFrom: cfg.DefaultFrom,
+		dialContext: cfg.DialContext,
 	}, nil
 }
 
@@ -159,8 +161,11 @@ func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []s
 // calls release once the session is over.
 func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release func(), err error) {
 	addr := net.JoinHostPort(b.host, fmt.Sprint(b.port))
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	dial := b.dialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, err
 	}

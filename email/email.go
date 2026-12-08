@@ -13,6 +13,7 @@ package email
 import (
 	"context"
 	"fmt"
+	"net"
 
 	"github.com/LYZR-OSS/cloudrift-go/core"
 )
@@ -82,10 +83,14 @@ type Config struct {
 
 	// SMTP.
 	Host     string
-	Port     int    // default depends on Mode (587 starttls, 465 tls, 25 plaintext)
+	Port     int // default depends on Mode (587 starttls, 465 tls, 25 plaintext)
 	Username string
 	Password string
 	Mode     string // "starttls" (default), "tls", "plaintext"
+	// DialContext, when set, opens the connection to the server in place of
+	// a plain net.Dialer: for a caller that must decide where it may
+	// connect, such as refusing internal addresses.
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 // New instantiates an email backend.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/mail"
 	"strings"
@@ -312,5 +313,44 @@ func TestSMTPSessionEndsWithItsContext(t *testing.T) {
 			t.Errorf("%s: Send outlived its context's deadline by seconds", mode)
 		}
 		cancel()
+	}
+}
+
+func TestSMTPDialsThroughTheCallersDialer(t *testing.T) {
+	host, port, got := fakeSMTPServer(t)
+	var asked []string
+	b, err := NewSMTP(Config{Host: host, Port: port, Mode: modePlaintext, DefaultFrom: "a@acme.com",
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			asked = append(asked, network+" "+address)
+			var d net.Dialer
+			return d.DialContext(ctx, network, address)
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(context.Background(), EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	awaitSMTP(t, got)
+	if want := "tcp " + net.JoinHostPort(host, fmt.Sprint(port)); len(asked) != 1 || asked[0] != want {
+		t.Errorf("dialer asked %q; want once, %q", asked, want)
+	}
+}
+
+func TestSMTPDialerRefusalIsASendError(t *testing.T) {
+	refused := errors.New("refused by policy")
+	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
+		b, err := NewSMTP(Config{Host: "10.0.0.1", Mode: mode, DefaultFrom: "a@acme.com",
+			DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, refused }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = b.Send(context.Background(), EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+		if !errors.Is(err, core.ErrEmailSend) || !errors.Is(err, refused) {
+			t.Errorf("%s: err = %v; want core.ErrEmailSend wrapping the dialer's refusal", mode, err)
+		}
+		if b.HealthCheck(context.Background()) {
+			t.Errorf("%s: HealthCheck passed with a dialer that refuses", mode)
+		}
 	}
 }
