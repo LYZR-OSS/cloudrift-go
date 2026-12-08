@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,6 +35,10 @@ type SMTPBackend struct {
 	username    string
 	password    string
 	defaultFrom string
+	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	// roots are the CAs the server's certificate is checked against; nil is
+	// the system's. Only tests set it.
+	roots *x509.CertPool
 }
 
 var _ Backend = (*SMTPBackend)(nil)
@@ -70,6 +75,7 @@ func NewSMTP(cfg Config) (*SMTPBackend, error) {
 		username:    cfg.Username,
 		password:    cfg.Password,
 		defaultFrom: cfg.DefaultFrom,
+		dialContext: cfg.DialContext,
 	}, nil
 }
 
@@ -122,76 +128,107 @@ func (b *SMTPBackend) SendBatch(ctx context.Context, msgs []EmailMessage) ([]str
 // deliver opens a connection per the mode, authenticates if credentials are
 // set, and writes the message.
 func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []string, raw []byte) error {
-	client, err := b.dial(ctx)
+	client, release, err := b.dial(ctx)
 	if err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
+	defer release()
 	defer client.Close()
 
 	if b.username != "" {
 		auth := smtp.PlainAuth("", b.username, b.password, b.host)
 		if err := client.Auth(auth); err != nil {
-			return mapSMTPErr(err)
+			return sessionErr(ctx, err)
 		}
 	}
 	if err := client.Mail(sender); err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	for _, rcpt := range recipients {
 		if err := client.Rcpt(rcpt); err != nil {
-			return mapSMTPErr(err)
+			return sessionErr(ctx, err)
 		}
 	}
 	w, err := client.Data()
 	if err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	if _, err := w.Write(raw); err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
 	if err := w.Close(); err != nil {
-		return mapSMTPErr(err)
+		return sessionErr(ctx, err)
 	}
-	return client.Quit()
+	// The server has accepted the message, so the send is done. An error from
+	// QUIT (such as ctx ending right after DATA) is dropped: a caller would
+	// take it for a failed send, retry, and deliver the message twice.
+	_ = client.Quit()
+	return nil
 }
 
 // dial establishes the SMTP connection and performs the TLS handshake or
-// STARTTLS upgrade per the configured mode.
-func (b *SMTPBackend) dial(ctx context.Context) (*smtp.Client, error) {
+// STARTTLS upgrade per the configured mode. The session is bound to ctx:
+// when ctx ends, its connection's reads and writes fail at once, so a slow
+// or silent server holds the caller no longer than ctx allows. The caller
+// calls release once the session is over.
+func (b *SMTPBackend) dial(ctx context.Context) (client *smtp.Client, release func(), err error) {
 	addr := net.JoinHostPort(b.host, fmt.Sprint(b.port))
-	var dialer net.Dialer
+	dial := b.dialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	conn, err := dial(ctx, "tcp", addr)
+	if err != nil {
+		// A caller's dialer may connect and then refuse the address.
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, nil, err
+	}
+	if conn == nil {
+		return nil, nil, errors.New("DialContext returned no connection and no error")
+	}
+	// Closing, not a deadline, ends the session: every net.Conn must unblock
+	// its Read and Write on Close, while a caller's DialContext may return
+	// one without deadline support. Closing the dialed connection itself
+	// stops a TLS connection over it too; conn is replaced by the TLS one
+	// below, so the callback, on another goroutine, must not read it.
+	raw := conn
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	release = func() { stop() }
+	fail := func(err error) (*smtp.Client, func(), error) {
+		stop()
+		_ = conn.Close()
+		return nil, nil, err
+	}
 
 	if b.mode == modeTLS {
-		conn, err := tls.DialWithDialer(&dialer, "tcp", addr, &tls.Config{ServerName: b.host})
-		if err != nil {
-			return nil, err
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: b.host, RootCAs: b.roots})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return fail(err)
 		}
-		return smtp.NewClient(conn, b.host)
+		conn = tlsConn
 	}
-
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	client, err = smtp.NewClient(conn, b.host)
 	if err != nil {
-		return nil, err
-	}
-	client, err := smtp.NewClient(conn, b.host)
-	if err != nil {
-		conn.Close()
-		return nil, err
+		return fail(err)
 	}
 	if b.mode == modeStartTLS {
-		if err := client.StartTLS(&tls.Config{ServerName: b.host}); err != nil {
+		if err := client.StartTLS(&tls.Config{ServerName: b.host, RootCAs: b.roots}); err != nil {
 			client.Close()
-			return nil, err
+			stop()
+			return nil, nil, err
 		}
 	}
-	return client, nil
+	return client, release, nil
 }
 
 func (b *SMTPBackend) HealthCheck(ctx context.Context) bool {
-	client, err := b.dial(ctx)
+	client, release, err := b.dial(ctx)
 	if err != nil {
 		return false
 	}
+	defer release()
 	defer client.Close()
 	if err := client.Noop(); err != nil {
 		return false
@@ -214,6 +251,21 @@ func newMessageID(address string) string {
 	var rnd [16]byte
 	_, _ = rand.Read(rnd[:])
 	return fmt.Sprintf("<%s@%s>", hex.EncodeToString(rnd[:]), domain)
+}
+
+// sessionErr maps an error from an SMTP session. A reply from the server is
+// mapped by its code even once ctx has ended, so a rejected recipient is
+// not retried as a failed send. Any other error after ctx has ended is
+// taken to come from it, and names its cause.
+func sessionErr(ctx context.Context, err error) error {
+	var protoErr *textproto.Error
+	if ctx.Err() == nil || errors.As(err, &protoErr) {
+		return mapSMTPErr(err)
+	}
+	if cause := context.Cause(ctx); !errors.Is(err, cause) {
+		return fmt.Errorf("%w: %w: %w", core.ErrEmailSend, err, cause)
+	}
+	return fmt.Errorf("%w: %w", core.ErrEmailSend, err)
 }
 
 func isASCII(s string) bool {
