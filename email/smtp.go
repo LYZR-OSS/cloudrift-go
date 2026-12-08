@@ -155,10 +155,11 @@ func (b *SMTPBackend) deliver(ctx context.Context, sender string, recipients []s
 	if err := w.Close(); err != nil {
 		return sessionErr(ctx, err)
 	}
-	// The server has accepted the message: a failed QUIT is not a failed
-	// send, and is returned as it is, so a caller does not retry and send
-	// it twice.
-	return client.Quit()
+	// The server has accepted the message, so the send is done. An error from
+	// QUIT (such as ctx ending right after DATA) is dropped: a caller would
+	// take it for a failed send, retry, and deliver the message twice.
+	_ = client.Quit()
+	return nil
 }
 
 // dial establishes the SMTP connection and performs the TLS handshake or

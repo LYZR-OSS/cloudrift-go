@@ -475,6 +475,27 @@ func TestSMTPSendEndsWhenTheServerStalls(t *testing.T) {
 	}
 }
 
+// A server that has accepted the message has it; a QUIT that then fails
+// must not make the caller retry and deliver it twice.
+func TestSMTPSendIsDoneOnceTheServerAcceptsTheMessage(t *testing.T) {
+	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
+		t.Run(mode, func(t *testing.T) {
+			b, stalled := stallingSMTP(t, mode, "QUIT")
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			id, err := b.Send(ctx, EmailMessage{To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+			if err != nil || id == "" {
+				t.Errorf("Send = %q, %v; want the message ID and no error", id, err)
+			}
+			select {
+			case <-stalled:
+			default:
+				t.Error("the session ended before the server stalled")
+			}
+		})
+	}
+}
+
 func TestSMTPHealthCheckEndsWhenTheServerStalls(t *testing.T) {
 	for _, mode := range []string{modeStartTLS, modeTLS, modePlaintext} {
 		t.Run(mode, func(t *testing.T) {
