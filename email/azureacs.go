@@ -142,9 +142,16 @@ func (b *AzureACSBackend) Send(ctx context.Context, msg EmailMessage) (string, e
 	if err != nil {
 		return "", err
 	}
+	// ACS takes only a bare senderAddress; the display name comes from the
+	// sender username configured on the domain in Azure. A display name in
+	// the sender is dropped, so one DefaultFrom works on every provider.
+	from, err := parseAddress(sender)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid sender %q: %w", core.ErrEmail, sender, err)
+	}
 
 	body := acsMessage{
-		SenderAddress: sender,
+		SenderAddress: from.spec,
 		Content:       acsContent{Subject: msg.Subject, PlainText: msg.BodyText, HTML: msg.BodyHTML},
 		Recipients: acsRecipients{
 			To:  addresses(msg.To),
