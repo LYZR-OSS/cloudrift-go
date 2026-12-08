@@ -82,13 +82,18 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	// The sender may carry a display name ("Ops <ops@example.com>"). The
 	// envelope (MAIL FROM) takes only the bare address; the From header takes
 	// the full form.
-	from, err := mail.ParseAddress(sender)
-	if err != nil {
+	envelope, header, address := sender, sender, sender
+	if from, err := mail.ParseAddress(sender); err == nil {
+		envelope, header, address = addrSpec(from), fromHeader(from), from.Address
+	} else if strings.Contains(sender, "<") {
 		return "", fmt.Errorf("%w: invalid sender %q: %w", core.ErrEmail, sender, err)
 	}
+	// Otherwise the sender is not an RFC 5322 address but has no display name
+	// either, e.g. a local user ("root") or "first..last@acme.com". Relays
+	// commonly accept those, so it goes out unchanged, as before 1.4.1.
 
-	messageID := newMessageID(from.Address)
-	raw, err := buildMIME(fromHeader(from), msg, messageID)
+	messageID := newMessageID(address)
+	raw, err := buildMIME(header, msg, messageID)
 	if err != nil {
 		return "", fmt.Errorf("%w: building MIME message: %w", core.ErrEmailSend, err)
 	}
@@ -99,7 +104,7 @@ func (b *SMTPBackend) Send(ctx context.Context, msg EmailMessage) (string, error
 	recipients = append(recipients, msg.Cc...)
 	recipients = append(recipients, msg.Bcc...)
 
-	if err := b.deliver(ctx, addrSpec(from), recipients, raw); err != nil {
+	if err := b.deliver(ctx, envelope, recipients, raw); err != nil {
 		return "", err
 	}
 	return messageID, nil

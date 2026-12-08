@@ -183,13 +183,51 @@ func TestSMTPMessageFromOverridesDefault(t *testing.T) {
 	}
 }
 
+// A sender net/mail cannot parse but with no angle bracket goes out unchanged,
+// as before 1.4.1: local relays accept local users and loose local parts.
+func TestSMTPUnparsedSenderPassesThrough(t *testing.T) {
+	for sender, domain := range map[string]string{
+		"root":                 "localhost",
+		"first..last@acme.com": "acme.com",
+	} {
+		t.Run(sender, func(t *testing.T) {
+			host, port, got := fakeSMTPServer(t)
+			b, err := NewSMTP(Config{Mode: "plaintext", Host: host, Port: port, DefaultFrom: sender})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := b.Send(context.Background(), EmailMessage{
+				To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
+			if err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			c := awaitSMTP(t, got)
+			if c.mailFrom != "<"+sender+">" {
+				t.Errorf("MAIL FROM:%s; want <%s>", c.mailFrom, sender)
+			}
+			m, err := mail.ReadMessage(strings.NewReader(c.data))
+			if err != nil {
+				t.Fatalf("parsing the sent message: %v", err)
+			}
+			if raw := m.Header.Get("From"); raw != sender {
+				t.Errorf("From header = %q; want %q", raw, sender)
+			}
+			if !strings.HasSuffix(id, "@"+domain+">") {
+				t.Errorf("Message-ID = %q; want @%s", id, domain)
+			}
+		})
+	}
+}
+
 func TestSMTPInvalidSender(t *testing.T) {
 	// Rejected before any connection: port 1 is never dialled.
 	b, err := NewSMTP(Config{Mode: "plaintext", Host: "127.0.0.1", Port: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sender := range []string{"not an address", "ops <ops@acme.com", "a@b.com, c@d.com"} {
+	// Each has an angle bracket, so it was meant as "Name <address>" and
+	// never produced a valid MAIL FROM.
+	for _, sender := range []string{"ops <ops@acme.com", "Ops: Alerts <a@acme.com>", "Ops <root>"} {
 		_, err := b.Send(context.Background(), EmailMessage{From: sender,
 			To: []string{"bob@example.com"}, Subject: "s", BodyText: "x"})
 		if !errors.Is(err, core.ErrEmail) || errors.Is(err, core.ErrEmailSend) {
