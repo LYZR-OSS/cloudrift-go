@@ -1,5 +1,6 @@
 // Package messaging provides a provider-neutral interface over point-to-point
-// cloud queues: AWS SQS, Azure Service Bus, and Google Cloud Pub/Sub.
+// queues: AWS SQS, Azure Service Bus, Google Cloud Pub/Sub, and self-hosted
+// ElasticMQ.
 //
 // Construct a backend once at service startup via New (or NewSQS /
 // NewAzureServiceBus / NewGCPPubSub) and reuse it — backends hold long-lived
@@ -82,7 +83,7 @@ type Backend interface {
 // the chosen provider are read; the factory routes to the appropriate auth
 // method based on which credential fields are set.
 type Config struct {
-	// AWS SQS.
+	// AWS SQS, and self-hosted ElasticMQ (which needs only QueueURL).
 	QueueURL           string
 	Region             string // default "us-east-1"
 	AWSAccessKeyID     string
@@ -125,11 +126,12 @@ type Config struct {
 
 // New instantiates a messaging backend.
 //
-// provider is "sqs", "azure_bus", or "gcp_pubsub". The auth method is inferred
+// provider is "sqs", "azure_bus", "gcp_pubsub", or "elasticmq". The auth method is inferred
 // from which credential fields are set, exactly as in the Python library:
 //
 //	New(ctx, "sqs", Config{QueueURL: "https://sqs...", Region: "us-east-1"})  // IAM role / env
 //	New(ctx, "sqs", Config{QueueURL: "...", AWSAccessKeyID: "...", AWSSecretAccessKey: "..."})
+//	New(ctx, "elasticmq", Config{QueueURL: "http://elasticmq:9324/000000000000/jobs"})
 //	New(ctx, "azure_bus", Config{ConnectionString: "...", QueueName: "q"})
 //	New(ctx, "azure_bus", Config{FullyQualifiedNamespace: "ns.servicebus.windows.net",
 //	    QueueName: "q"})                                                      // managed identity
@@ -139,12 +141,14 @@ func New(ctx context.Context, provider string, cfg Config) (Backend, error) {
 	switch provider {
 	case "sqs":
 		return NewSQS(ctx, cfg)
+	case "elasticmq":
+		return NewElasticMQ(ctx, cfg)
 	case "azure_bus":
 		return NewAzureServiceBus(cfg)
 	case "gcp_pubsub":
 		return NewGCPPubSub(ctx, cfg)
 	}
-	return nil, fmt.Errorf("%w: unknown messaging provider %q (choose 'sqs', 'azure_bus', or 'gcp_pubsub')",
+	return nil, fmt.Errorf("%w: unknown messaging provider %q (choose 'sqs', 'azure_bus', 'gcp_pubsub', or 'elasticmq')",
 		core.ErrMessaging, provider)
 }
 

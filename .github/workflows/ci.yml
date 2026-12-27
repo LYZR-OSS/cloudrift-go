@@ -41,6 +41,11 @@ jobs:
     env:
       CLOUDRIFT_POSTGRES_URL: postgresql://cloudrift:cloudrift-test@127.0.0.1:5432/cloudrift
       CLOUDRIFT_MYSQL_URL: mysql://cloudrift:cloudrift-test@127.0.0.1:3306/cloudrift
+      # The self-hosted stack, started below (integration/selfhosted_test.go).
+      CLOUDRIFT_ELASTICMQ_URL: http://127.0.0.1:9324
+      CLOUDRIFT_S3_ENDPOINT: http://127.0.0.1:8333
+      CLOUDRIFT_MONGODB_HOST: 127.0.0.1:27017
+      CLOUDRIFT_REDIS_URL: redis://default:cloudrift-test@127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -48,6 +53,7 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
+      - run: ./examples/self-hosted/wait.sh
       - run: go test -race ./...
 
   # sql/databricks is its own module (newer Go, Arrow/Thrift dependencies), so

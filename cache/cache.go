@@ -157,6 +157,13 @@ type Config struct {
 	CertFile string // client certificate (mTLS)
 	KeyFile  string // client private key (mTLS)
 
+	// Redis Sentinel (redis from_sentinel). Username, Password, DB and TLS above
+	// apply to the Redis servers; TLS and CACerts to the sentinels as well.
+	Sentinels        string // comma-separated host[:port] (default port 26379)
+	MasterName       string // the master's name in the Sentinel config
+	SentinelUsername string
+	SentinelPassword string
+
 	// AWS ElastiCache.
 	AuthToken          string // from_auth_token / from_tls_cert
 	Region             string // from_iam_auth
@@ -182,6 +189,7 @@ type Config struct {
 //
 //	New(ctx, "redis", "from_url", Config{URL: "rediss://user:pass@host:6380/0"})
 //	New(ctx, "redis", "from_credentials", Config{Host: "localhost", Port: 6379})
+//	New(ctx, "redis", "from_sentinel", Config{Sentinels: "s1:26379,s2:26379", MasterName: "mymaster"})
 //	New(ctx, "elasticache", "from_auth_token", Config{Host: "...", AuthToken: "..."})
 //	New(ctx, "elasticache", "from_iam_auth", Config{Host: "...", Username: "...", Region: "us-east-1"})
 //	New(ctx, "azure_redis", "from_access_key", Config{Host: "...", AccessKey: "..."})
@@ -198,6 +206,8 @@ func New(ctx context.Context, provider, authMethod string, cfg Config) (Backend,
 			return NewStandaloneFromCredentials(cfg)
 		case "from_tls_cert":
 			return NewStandaloneFromTLSCert(cfg)
+		case "from_sentinel":
+			return NewStandaloneFromSentinel(cfg)
 		}
 	case "elasticache":
 		switch authMethod {

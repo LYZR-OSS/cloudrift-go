@@ -1,5 +1,5 @@
 // Package storage provides a provider-neutral interface over cloud object
-// storage: AWS S3 and Azure Blob Storage.
+// storage: AWS S3, Azure Blob Storage, and self-hosted S3-compatible stores.
 //
 // Construct a backend once at service startup via New (or NewS3 /
 // NewAzureBlob) and reuse it — the underlying client is connection-pooled.
@@ -67,7 +67,11 @@ type Config struct {
 	AWSSecretAccessKey string
 	AWSSessionToken    string
 	ProfileName        string
-	EndpointURL        string // custom endpoint (LocalStack, MinIO, ...)
+	EndpointURL        string // custom endpoint (LocalStack, SeaweedFS, Ceph RGW, ...)
+	// PublicEndpointURL is the address PresignedURL points at, for when clients
+	// outside the network cannot reach EndpointURL. The host is part of the
+	// signature, so the URL cannot be rewritten after signing.
+	PublicEndpointURL string
 	// RoleARN, when set, is assumed via STS on top of the base credentials.
 	// ExternalID is passed in the AssumeRole call when set. Cross-account S3.
 	RoleARN    string
@@ -86,12 +90,14 @@ type Config struct {
 
 // New instantiates a storage backend.
 //
-// provider is "s3" or "azure_blob". The auth method is inferred from which
+// provider is "s3", "azure_blob", or "s3_compatible". The auth method is inferred from which
 // credential fields are set, exactly as in the Python library:
 //
 //	New(ctx, "s3", Config{Bucket: "b", Region: "us-east-1"})                  // IAM role / env
 //	New(ctx, "s3", Config{Bucket: "b", AWSAccessKeyID: "...", AWSSecretAccessKey: "..."})
 //	New(ctx, "s3", Config{Bucket: "b", ProfileName: "dev"})
+//	New(ctx, "s3_compatible", Config{Bucket: "b", EndpointURL: "http://seaweedfs:8333",
+//	    AWSAccessKeyID: "...", AWSSecretAccessKey: "..."})
 //	New(ctx, "azure_blob", Config{ConnectionString: "...", Container: "c"})
 //	New(ctx, "azure_blob", Config{AccountURL: "...", AccountKey: "...", Container: "c"})
 //	New(ctx, "azure_blob", Config{AccountURL: "...", SASToken: "...", Container: "c"})
@@ -100,9 +106,11 @@ func New(ctx context.Context, provider string, cfg Config) (Backend, error) {
 	switch provider {
 	case "s3":
 		return NewS3(ctx, cfg)
+	case "s3_compatible":
+		return NewS3Compatible(ctx, cfg)
 	case "azure_blob":
 		return NewAzureBlob(cfg)
 	}
-	return nil, fmt.Errorf("%w: unknown storage provider %q (choose 's3' or 'azure_blob')",
+	return nil, fmt.Errorf("%w: unknown storage provider %q (choose 's3', 'azure_blob', or 's3_compatible')",
 		core.ErrStorage, provider)
 }

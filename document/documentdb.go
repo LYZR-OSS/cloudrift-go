@@ -51,8 +51,9 @@ func documentDBURI(cfg Config) string {
 	if cfg.TLSCAFile != "" {
 		params.Set("tlsCAFile", cfg.TLSCAFile)
 	}
-	uri := fmt.Sprintf("mongodb://%s:%s@%s:%d/",
-		url.QueryEscape(cfg.Username), url.QueryEscape(cfg.Password), cfg.Host, port)
+	// UserPassword escapes exactly what the driver's PathUnescape reverses;
+	// QueryEscape would turn a space in a password into a literal '+'.
+	uri := fmt.Sprintf("mongodb://%s@%s:%d/", url.UserPassword(cfg.Username, cfg.Password), cfg.Host, port)
 	if encoded := params.Encode(); encoded != "" {
 		uri += "?" + encoded
 	}

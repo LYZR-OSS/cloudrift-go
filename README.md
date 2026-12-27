@@ -8,9 +8,9 @@ Cloud-agnostic abstraction for **storage**, **messaging**, **document databases*
 
 | Category | Factory | AWS | Azure | GCP | Self-hosted |
 |---|---|---|---|---|---|
-| Storage | `storage.New` | `s3` | `azure_blob` | — | — |
-| Messaging | `messaging.New` | `sqs` | `azure_bus` | `gcp_pubsub` | — |
-| Document DB | `document.New` | `documentdb` | `cosmos` | `firestore` | — |
+| Storage | `storage.New` | `s3` | `azure_blob` | — | `s3_compatible` |
+| Messaging | `messaging.New` | `sqs` | `azure_bus` | `gcp_pubsub` | `elasticmq` |
+| Document DB | `document.New` | `documentdb` | `cosmos` | `firestore` | `mongodb` |
 | Cache | `cache.New` | `elasticache` | `azure_redis` | `memorystore` | `redis` |
 | Secrets | `secrets.New` | `aws_secrets_manager` | `azure_keyvault` | — | `env` / `file` / `memory` |
 | Pub/Sub | `pubsub.New` | `sns` | `azure_eventgrid` | — | — |
@@ -70,6 +70,28 @@ st, err := storage.New(ctx, os.Getenv("STORAGE_PROVIDER"), storage.Config{ // "s
 ```
 
 The factory routes to the right auth method based on which credential fields are set (mirroring the Python library's kwargs-presence routing); unset fields are simply ignored.
+
+---
+
+## Self-hosted / bare metal
+
+These providers need no cloud account. [`examples/self-hosted`](examples/self-hosted) is a Docker Compose stack of the servers behind them, and CI tests against it.
+
+```go
+storage.New(ctx, "s3_compatible", storage.Config{Bucket: "files",
+    EndpointURL: "http://seaweedfs:8333", AWSAccessKeyID: "...", AWSSecretAccessKey: "...",
+    PublicEndpointURL: "https://files.example.com"})
+messaging.New(ctx, "elasticmq", messaging.Config{QueueURL: "http://elasticmq:9324/000000000000/jobs"})
+document.New("mongodb", document.Config{Host: "m1,m2,m3", Username: "u", Password: "p",
+    ReplicaSet: "rs0", TLSCAFile: "/etc/ssl/ca.pem"})
+cache.New(ctx, "redis", "from_sentinel", cache.Config{
+    Sentinels: "s1:26379,s2:26379,s3:26379", MasterName: "mymaster", Password: "..."})
+```
+
+- **Storage** is tested against SeaweedFS; Ceph RGW, Garage and others speak the same API. Set `PublicEndpointURL` when browsers cannot reach `EndpointURL`: the host is signed, so a presigned URL cannot be rewritten afterwards.
+- **ElasticMQ** speaks the SQS API, with three differences to plan for: it is a **single server with no replication**, it keeps messages **in memory unless `messages-storage` is enabled**, and it has **no authentication**, so keep it on a private network.
+- **MongoDB** authentication and TLS are optional, unlike `documentdb`. TLS turns on when a certificate file is set.
+- SQL, SMTP and the `env` / `file` secrets backends are self-hosted already. Pub/sub has no self-hosted provider yet.
 
 ---
 
@@ -535,6 +557,17 @@ The live SQL suite runs against real servers and skips unless their URLs are set
 CLOUDRIFT_POSTGRES_URL=postgresql://user:pass@127.0.0.1:5432/db \
 CLOUDRIFT_MYSQL_URL=mysql://user:pass@127.0.0.1:3306/db \
   go test ./integration ./sql -run 'SQL|Live'
+```
+
+The self-hosted suite does the same. The Sentinel test needs a group of your own.
+
+```bash
+./examples/self-hosted/wait.sh
+CLOUDRIFT_ELASTICMQ_URL=http://127.0.0.1:9324 \
+CLOUDRIFT_S3_ENDPOINT=http://127.0.0.1:8333 \
+CLOUDRIFT_MONGODB_HOST=127.0.0.1:27017 \
+CLOUDRIFT_REDIS_URL=redis://default:cloudrift-test@127.0.0.1:6379/0 \
+  go test ./integration -run SelfHosted
 ```
 
 The Databricks module has its own tests: `cd sql/databricks && go test ./...`.
