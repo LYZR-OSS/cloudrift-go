@@ -1,9 +1,9 @@
-// Package document is a connection factory for MongoDB-compatible cloud
-// document databases: AWS DocumentDB, Azure Cosmos DB (MongoDB API), and
-// Firestore with MongoDB compatibility.
+// Package document is a connection factory for MongoDB-compatible document
+// databases: AWS DocumentDB, Azure Cosmos DB (MongoDB API), Firestore with
+// MongoDB compatibility, and self-hosted MongoDB.
 //
 // New returns a configured *mongo.Client from the official MongoDB Go driver
-// regardless of provider — all three speak the MongoDB wire protocol —
+// regardless of provider — all four speak the MongoDB wire protocol —
 // so the caller selects database and collection and uses the driver's native
 // API directly:
 //
@@ -29,15 +29,17 @@ import (
 // the chosen provider are read; the factory routes to the appropriate auth
 // method based on which credential fields are set.
 type Config struct {
-	// AWS DocumentDB (MongoDB-compatible).
+	// AWS DocumentDB (MongoDB-compatible) and self-hosted MongoDB.
 	URI            string // full MongoDB URI (most flexible)
-	Host           string // cluster endpoint hostname
+	Host           string // cluster endpoint hostname; for mongodb also a comma-separated host[:port] list
 	Port           int    // 0 = provider default (DocumentDB 27017, Cosmos 10255, Firestore 443)
 	Username       string
 	Password       string
-	TLS            *bool  // nil = true (required for AWS DocumentDB)
+	TLS            *bool  // nil = true for documentdb, false for mongodb unless a TLS file is set
 	TLSCAFile      string // CA certificate bundle (PEM)
 	TLSCertKeyFile string // combined client key + certificate PEM (mTLS)
+	ReplicaSet     string // mongodb: replica set name
+	AuthSource     string // mongodb: database holding the user (driver default: admin)
 
 	// Azure Cosmos DB (MongoDB API). Key-based auth only: Cosmos for
 	// MongoDB (RU) does not accept Azure AD tokens at the wire-protocol
@@ -64,14 +66,15 @@ type Config struct {
 
 // New builds a *mongo.Client for the given provider.
 //
-// provider is "documentdb", "cosmos", or "firestore". The auth method is
-// inferred from which credential fields are set, exactly as in the Python
+// provider is "documentdb", "cosmos", "firestore", or "mongodb". The auth method
+// is inferred from which credential fields are set, exactly as in the Python
 // library:
 //
 //	New("documentdb", Config{URI: "mongodb://..."})
 //	New("documentdb", Config{Host: "...", Port: 27017, Username: "u", Password: "p"})
 //	New("documentdb", Config{Host: "...", Port: 27017, Username: "u", Password: "p",
 //	    TLSCertKeyFile: "/path/to/client.pem"})
+//	New("mongodb", Config{Host: "m1,m2,m3", Username: "u", Password: "p", ReplicaSet: "rs0"})
 //	New("cosmos", Config{ConnectionString: "mongodb://..."})
 //	New("cosmos", Config{Account: "myacct", AccountKey: "..."})
 //	New("firestore", Config{UID: "f116f93a-...", Location: "nam5", Database: "mydb"}) // OIDC
@@ -81,12 +84,14 @@ func New(provider string, cfg Config) (*mongo.Client, error) {
 	switch provider {
 	case "documentdb":
 		return NewDocumentDB(cfg)
+	case "mongodb":
+		return NewMongoDB(cfg)
 	case "cosmos":
 		return NewCosmos(cfg)
 	case "firestore":
 		return NewFirestore(cfg)
 	}
-	return nil, fmt.Errorf("%w: unknown document DB provider %q (choose 'documentdb', 'cosmos', or 'firestore')",
+	return nil, fmt.Errorf("%w: unknown document DB provider %q (choose 'documentdb', 'cosmos', 'firestore', or 'mongodb')",
 		core.ErrDocument, provider)
 }
 

@@ -40,6 +40,30 @@ var _ Backend = (*AWSS3Backend)(nil)
 // cfg.EndpointURL points the client at a custom endpoint (LocalStack, MinIO)
 // and enables path-style addressing.
 func NewS3(ctx context.Context, cfg Config) (*AWSS3Backend, error) {
+	return newS3(ctx, cfg)
+}
+
+// NewS3Compatible connects to a self-hosted S3-compatible store (SeaweedFS, Ceph
+// RGW, Garage, ...).
+//
+// Unlike NewS3, EndpointURL and static credentials are required, so a missing
+// setting fails here instead of falling through to AWS. Region must match the
+// store's configured region if it checks one.
+func NewS3Compatible(ctx context.Context, cfg Config) (*AWSS3Backend, error) {
+	if cfg.EndpointURL == "" || cfg.AWSAccessKeyID == "" || cfg.AWSSecretAccessKey == "" {
+		return nil, fmt.Errorf("%w: s3_compatible requires EndpointURL, AWSAccessKeyID and AWSSecretAccessKey",
+			core.ErrStorage)
+	}
+	cfg.ProfileName, cfg.RoleARN = "", ""
+	return newS3(ctx, cfg, func(o *s3.Options) {
+		// Current SDKs add CRC32 trailers to every upload, which a number of
+		// S3-compatible stores reject or store as part of the object.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	})
+}
+
+func newS3(ctx context.Context, cfg Config, opts ...func(*s3.Options)) (*AWSS3Backend, error) {
 	region := cfg.Region
 	if region == "" {
 		region = "us-east-1"
@@ -63,16 +87,23 @@ func NewS3(ctx context.Context, cfg Config) (*AWSS3Backend, error) {
 				}
 			}))
 	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
-		if cfg.EndpointURL != "" {
-			o.BaseEndpoint = aws.String(cfg.EndpointURL)
-			o.UsePathStyle = true
-		}
-	})
+	newClient := func(endpoint string) *s3.Client {
+		return s3.NewFromConfig(awsCfg, append([]func(*s3.Options){func(o *s3.Options) {
+			if endpoint != "" {
+				o.BaseEndpoint = aws.String(endpoint)
+				o.UsePathStyle = true
+			}
+		}}, opts...)...)
+	}
+	client := newClient(cfg.EndpointURL)
+	presignClient := client
+	if cfg.PublicEndpointURL != "" {
+		presignClient = newClient(cfg.PublicEndpointURL)
+	}
 	return &AWSS3Backend{
 		bucket:  cfg.Bucket,
 		client:  client,
-		presign: s3.NewPresignClient(client),
+		presign: s3.NewPresignClient(presignClient),
 	}, nil
 }
 
